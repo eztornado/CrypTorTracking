@@ -19,8 +19,27 @@ pero ejecutándose por completo en tu máquina.
 - Balances de cartera **por año** (lotes FIFO abiertos).
 - API REST para wallets, transacciones, balances, precios e informes.
 
-**Pendiente (siguiente fase):** conectores on-chain (EVM: BSC/BASE/LINEA/HYPE,
-Solana, Sui, Hedera) con lectura de DeFi/Staking/NFT, y la interfaz React.
+**Conectores on-chain:**
+
+- **EVM** (BSC/BASE/LINEA vía Etherscan v2; HYPE configurable) — validado en vivo
+  (14k transferencias → 5.560 tx, swaps DeFi detectados como TRADE).
+- **Sui** (RPC público) — validado en vivo (SUI/USDC/CETUS/LOFI…).
+- **Solana** (Helius) — integrado; requiere `HELIUS_API_KEY` (free) para sincronizar.
+- Agrupación por tx hash que detecta swaps, depósitos, retiradas y comisiones.
+
+**Frontend React** (Vite+TS): Resumen, Wallets, Transacciones (con edición manual
+de valoración), Balances por año, Informes (resumen + detalle + PDF), Importar.
+
+**Pendiente:** conector Hedera (aplazado), precios a escala para memecoins
+(añadir GeckoTerminal a DefiLlama), y explorador para HyperEVM (HYPE).
+
+## Arrancar el frontend
+
+```bash
+cd frontend
+pnpm install
+pnpm dev   # http://localhost:5173 (proxy /api -> backend en :8000)
+```
 
 ## Stack
 
