@@ -145,6 +145,7 @@ def report_to_dict(report: "TaxReport") -> dict:
                         "fecha_adquisicion": r.acquired_at.date().isoformat() if r.acquired_at else None,
                         "fecha_venta": r.sold_at.date().isoformat(),
                         "origen_compra": r.buy_source,
+                        "wallet_compra": r.buy_wallet,
                         "origen_venta": r.sell_source,
                         "base_coste_eur": _eur(r.cost_basis_eur),
                         "ingresos_eur": _eur(r.proceeds_eur),
@@ -276,6 +277,19 @@ def build_balances(session: Session, year: int | None = None) -> list[dict]:
     return out
 
 
+def _wallet_by_movement(session: Session, ids: set[int]) -> dict[int, str]:
+    """Map acquisition movement id -> wallet label."""
+    if not ids:
+        return {}
+    rows = session.exec(
+        select(Movement.id, Wallet.label)
+        .join(Transaction, Movement.transaction_id == Transaction.id)
+        .join(Wallet, Transaction.wallet_id == Wallet.id)
+        .where(Movement.id.in_(ids))
+    ).all()
+    return {mid: label for mid, label in rows}
+
+
 def _describe_movements(session: Session, ids: set[int]) -> list[dict]:
     """Turn acquisition movement ids into editable operation descriptions."""
     if not ids:
@@ -344,6 +358,13 @@ def build_traced_report(
         if row.category in ("spot", "gift_sent"):
             d = details.setdefault(row.fifo_key, AssetDetail(row.fifo_key, row.symbol))
             d.rows.append(row)
+
+    # Resolve the acquisition wallet label for each detail row.
+    all_rows = [r for d in details.values() for r in d.rows]
+    buy_ids = {r.buy_movement_id for r in all_rows if r.buy_movement_id is not None}
+    wallet_by_mv = _wallet_by_movement(session, buy_ids)
+    for r in all_rows:
+        r.buy_wallet = wallet_by_mv.get(r.buy_movement_id)
 
     report.details = sorted(details.values(), key=lambda d: d.symbol)
     report.unpriced_inputs = _describe_movements(session, unpriced_ids)

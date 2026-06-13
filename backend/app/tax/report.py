@@ -35,7 +35,7 @@ def _money(value: float) -> str:
     return f"{value:,.2f} EUR".replace(",", "·").replace(".", ",").replace("·", ".")
 
 
-def render_report_pdf(report: TaxReport) -> bytes:
+def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None) -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
@@ -105,14 +105,14 @@ def render_report_pdf(report: TaxReport) -> bytes:
     for d in report.details:
         story.append(Spacer(1, 6))
         story.append(Paragraph(f"Activo: {d.symbol}", normal))
-        data = [["Cantidad", "F. adquisición", "F. venta", "Origen", "Base coste",
-                 "Ingresos", "Beneficio"]]
+        data = [["Cantidad", "F. adquisición", "Wallet origen", "F. venta", "Base coste",
+                 "Ingresos", "Bº/Pª"]]
         for r in d.rows:
             data.append([
-                f"{r.quantity:.8f}".rstrip("0").rstrip("."),
+                f"{r.quantity:.6f}".rstrip("0").rstrip("."),
                 r.acquired_at.strftime("%d.%m.%Y") if r.acquired_at else "—",
+                (r.buy_wallet or r.buy_source or "—"),
                 r.sold_at.strftime("%d.%m.%Y"),
-                r.buy_source,
                 _money(_eur(r.cost_basis_eur)),
                 _money(_eur(r.proceeds_eur)),
                 _money(_eur(r.gain_eur)),
@@ -120,6 +120,17 @@ def render_report_pdf(report: TaxReport) -> bytes:
         data.append(["", "", "", "Suma:", _money(_eur(d.cost_eur)),
                      _money(_eur(d.proceeds_eur)), _money(_eur(d.gain_eur))])
         story.append(_detail_table(data))
+
+    if holdings:
+        story.append(Spacer(1, 12))
+        story.append(Paragraph("III. Balances (tenencias y coste base)", h2))
+        bdata = [["Activo", "Cantidad", "Coste medio", "Coste base"]]
+        for h in holdings:
+            bdata.append([
+                h["activo"], f'{h["cantidad"]:.6f}'.rstrip("0").rstrip("."),
+                _money(h["coste_medio_eur"]), _money(h["coste_base_eur"]),
+            ])
+        story.append(_detail_table(bdata))
 
     if report.warnings:
         story.append(Spacer(1, 10))

@@ -80,6 +80,7 @@ class DisposalRow:
     needs_price: bool = False       # valuation was missing somewhere
     buy_movement_id: int | None = None   # acquisition lot feeding this disposal
     cost_missing: bool = False           # the consumed lot had no EUR cost basis
+    buy_wallet: str | None = None        # acquisition wallet label (filled in service)
 
 
 @dataclass
