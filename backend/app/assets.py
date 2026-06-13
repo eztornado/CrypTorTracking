@@ -10,10 +10,23 @@ from .models import Asset, Chain
 FIAT_SYMBOLS = {"EUR", "USD", "GBP", "CHF", "JPY"}
 # Stable/known assets whose FIFO pool should be the bare symbol regardless of chain.
 KNOWN_GROUPED = {"USDC", "USDT", "DAI", "BTC", "ETH", "WBTC", "WETH", "BNB", "SOL", "SUI", "HBAR"}
+# EVM addresses are case-insensitive hex; Solana mints (base58) and Sui coin
+# types (::Module::STRUCT) are case-SENSITIVE and must be preserved verbatim, or
+# price lookups by contract fail.
+_EVM_CHAINS = {
+    Chain.ETHEREUM, Chain.BSC, Chain.BASE, Chain.LINEA, Chain.ARBITRUM,
+    Chain.POLYGON, Chain.OPTIMISM, Chain.AVAX, Chain.HYPE,
+}
 
 
 def normalize_symbol(symbol: str) -> str:
     return symbol.strip().upper()
+
+
+def normalize_contract(contract: Optional[str], chain: Optional[Chain]) -> Optional[str]:
+    if not contract:
+        return None
+    return contract.lower() if chain in _EVM_CHAINS else contract
 
 
 def default_fifo_key(symbol: str, chain: Optional[Chain], contract: Optional[str]) -> str:
@@ -26,8 +39,9 @@ def default_fifo_key(symbol: str, chain: Optional[Chain], contract: Optional[str
     sym = normalize_symbol(symbol)
     if sym in FIAT_SYMBOLS or sym in KNOWN_GROUPED:
         return sym
+    contract = normalize_contract(contract, chain)
     if contract:
-        return f"{(chain.value if chain else '?')}:{contract.lower()}"
+        return f"{(chain.value if chain else '?')}:{contract}"
     return sym
 
 
@@ -42,7 +56,7 @@ def get_or_create_asset(
     coingecko_id: Optional[str] = None,
 ) -> Asset:
     sym = normalize_symbol(symbol)
-    contract = contract_address.lower() if contract_address else None
+    contract = normalize_contract(contract_address, chain)
     is_fiat = sym in FIAT_SYMBOLS
 
     stmt = select(Asset).where(Asset.symbol == sym)

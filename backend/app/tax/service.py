@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from sqlmodel import Session, select
 
-from ..models import Asset, Movement, Transaction, TxType
+from ..models import Asset, Direction, Movement, Transaction, TxType
 from .fifo import (
     DisposalRow,
     FifoResult,
@@ -82,6 +82,7 @@ class TaxReport:
     details: list[AssetDetail] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     rows_needing_price: int = 0
+    internal_transfers_matched: int = 0
 
     @property
     def capital_gains_total(self) -> Decimal:
@@ -154,6 +155,7 @@ def report_to_dict(report: "TaxReport") -> dict:
         ],
         "avisos": report.warnings,
         "filas_sin_precio": report.rows_needing_price,
+        "transferencias_internas_emparejadas": report.internal_transfers_matched,
     }
 
 
@@ -178,8 +180,63 @@ def load_events(session: Session) -> list[LedgerEvent]:
             source=tx.source,
             is_fiat=asset.is_fiat,
             movement_id=mv.id,
+            wallet_id=tx.wallet_id,
         ))
     return events
+
+
+# Internal-transfer matching tolerances.
+_XFER_WINDOW_S = 72 * 3600        # a receive may land up to 72h after the send
+_XFER_MAX_LOSS = Decimal("0.05")  # ≤5% shrink (bridge/withdrawal fee) still matches
+
+
+def match_internal_transfers(events: list[LedgerEvent]) -> int:
+    """Mark deposit/withdrawal pairs between the user's OWN wallets as internal.
+
+    Moving the same token between your wallets (directly, or bridged across
+    chains via e.g. Portal) must NOT create a new acquisition lot, or holdings
+    and cost basis get double-counted. We pair an outgoing WITHDRAWAL with a
+    later incoming DEPOSIT of the same ticker, similar amount, on a different
+    wallet, and neutralise both. Matching is by symbol so bridged tokens that
+    keep their ticker across chains are caught too.
+    """
+    from collections import defaultdict
+
+    sends_by_sym: dict[str, list[LedgerEvent]] = defaultdict(list)
+    for e in events:
+        if e.direction == Direction.OUT and e.tx_type == TxType.WITHDRAWAL \
+                and not e.is_fiat and e.amount > 0:
+            sends_by_sym[e.symbol.upper()].append(e)
+    for lst in sends_by_sym.values():
+        lst.sort(key=lambda e: e.when)
+
+    used: set[int] = set()
+    matched = 0
+    receives = [
+        e for e in events
+        if e.direction == Direction.IN and e.tx_type == TxType.DEPOSIT
+        and not e.is_fiat and e.amount > 0
+    ]
+    for r in sorted(receives, key=lambda e: e.when):
+        best: LedgerEvent | None = None
+        best_dt: float | None = None
+        for s in sends_by_sym.get(r.symbol.upper(), []):
+            if id(s) in used or s.wallet_id == r.wallet_id or s.amount <= 0:
+                continue
+            dt = (r.when - s.when).total_seconds()
+            if dt < -300 or dt > _XFER_WINDOW_S:      # send precedes receive
+                continue
+            shrink = (s.amount - r.amount) / s.amount
+            if shrink < Decimal("-0.001") or shrink > _XFER_MAX_LOSS:
+                continue
+            if best is None or dt < best_dt:
+                best, best_dt = s, dt
+        if best is not None:
+            best.is_internal = True
+            r.is_internal = True
+            used.add(id(best))
+            matched += 1
+    return matched
 
 
 def build_balances(session: Session, year: int | None = None) -> list[dict]:
@@ -189,6 +246,7 @@ def build_balances(session: Session, year: int | None = None) -> list[dict]:
     cutoff, so the cost basis reflects the actual unsold lots.
     """
     events = load_events(session)
+    match_internal_transfers(events)
     if year is not None:
         cutoff_year = year
         events = [e for e in events if e.when.year <= cutoff_year]
@@ -214,8 +272,10 @@ def build_balances(session: Session, year: int | None = None) -> list[dict]:
 
 def build_report(session: Session, year: int) -> TaxReport:
     events = load_events(session)
+    internal = match_internal_transfers(events)
     fifo: FifoResult = run_fifo(events)
     report = TaxReport(year=year)
+    report.internal_transfers_matched = internal
 
     details: dict[str, AssetDetail] = {}
     for row in fifo.disposals:

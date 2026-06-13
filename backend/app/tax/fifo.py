@@ -60,6 +60,8 @@ class LedgerEvent:
     source: str = ""
     is_fiat: bool = False
     movement_id: int | None = None
+    wallet_id: int | None = None
+    is_internal: bool = False        # matched transfer between the user's own wallets
 
 
 @dataclass
@@ -110,6 +112,8 @@ def _classify_direction(ev: LedgerEvent) -> str:
     """Return one of: acquire, dispose, neutral — for this specific leg."""
     if ev.is_fiat:
         return "neutral"
+    if ev.is_internal:
+        return "neutral"          # transfer between own wallets: no lot, no disposal
     if ev.tx_type in NEUTRAL_TYPES:
         return "neutral"
     if ev.direction == Direction.IN:
