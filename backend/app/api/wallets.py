@@ -21,6 +21,10 @@ class WalletCreate(BaseModel):
     kind: WalletKind = WalletKind.ONCHAIN
 
 
+class WalletUpdate(BaseModel):
+    label: str
+
+
 class WalletOut(BaseModel):
     id: int
     label: str
@@ -78,6 +82,23 @@ def create_wallet(body: WalletCreate, session: Session = Depends(get_session)) -
         id=w.id, label=w.label, address=w.address, chain=w.chain, kind=w.kind,
         last_synced_at=w.last_synced_at, tx_count=0,
     )
+
+
+@router.patch("/{wallet_id}")
+def rename_wallet(
+    wallet_id: int, body: WalletUpdate, session: Session = Depends(get_session)
+) -> dict:
+    """Rename a wallet (change its label)."""
+    w = session.get(Wallet, wallet_id)
+    if not w:
+        raise HTTPException(404, "Wallet no encontrada.")
+    label = body.label.strip()
+    if not label:
+        raise HTTPException(400, "La etiqueta no puede estar vacía.")
+    w.label = label
+    session.add(w)
+    session.commit()
+    return {"id": wallet_id, "label": label}
 
 
 @router.post("/{wallet_id}/sync")

@@ -48,6 +48,12 @@ export default function Wallets() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["wallets"] }); flash("Wallet eliminada."); },
   });
 
+  const rename = useMutation({
+    mutationFn: ({ id, label }: { id: number; label: string }) => api.renameWallet(id, label),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["wallets"] }); flash("Nombre actualizado."); },
+    onError: (e: Error) => flash(e.message, true),
+  });
+
   return (
     <div>
       <h1>Wallets</h1>
@@ -81,7 +87,7 @@ export default function Wallets() {
           <tbody>
             {(wallets.data ?? []).map((w) => (
               <tr key={w.id}>
-                <td>{w.label}</td>
+                <td><WalletName label={w.label} onSave={(label) => rename.mutate({ id: w.id, label })} /></td>
                 <td>
                   <div className="row" style={{ gap: 4 }}>
                     {(w.chains.length > 0 ? w.chains : w.chain ? [w.chain] : []).map((c) => (
@@ -124,5 +130,42 @@ export default function Wallets() {
 
       {msg && <div className={`toast ${msg.err ? "err" : ""}`}>{msg.text}</div>}
     </div>
+  );
+}
+
+function WalletName({ label, onSave }: { label: string; onSave: (label: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(label);
+
+  const commit = () => {
+    const next = val.trim();
+    setEditing(false);
+    if (next && next !== label) onSave(next);
+    else setVal(label);
+  };
+
+  if (editing) {
+    return (
+      <input
+        autoFocus
+        value={val}
+        style={{ width: 180 }}
+        onChange={(e) => setVal(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") { setVal(label); setEditing(false); }
+        }}
+      />
+    );
+  }
+  return (
+    <span
+      onClick={() => { setVal(label); setEditing(true); }}
+      style={{ cursor: "pointer" }}
+      title="Clic para renombrar"
+    >
+      {label} <span className="muted">✎</span>
+    </span>
   );
 }

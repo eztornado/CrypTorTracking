@@ -104,6 +104,11 @@ export const api = {
   listWallets: () => http<Wallet[]>("/api/wallets"),
   createWallet: (body: Partial<Wallet>) =>
     http<Wallet>("/api/wallets", { method: "POST", body: JSON.stringify(body) }),
+  renameWallet: (id: number, label: string) =>
+    http<{ id: number; label: string }>(`/api/wallets/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ label }),
+    }),
   deleteWallet: (id: number) =>
     http<{ deleted: number }>(`/api/wallets/${id}`, { method: "DELETE" }),
   syncWallet: (id: number) =>
