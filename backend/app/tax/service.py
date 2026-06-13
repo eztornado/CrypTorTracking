@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from sqlmodel import Session, select
 
-from ..models import Asset, Direction, Movement, Transaction, TxType
+from ..models import Asset, Direction, Movement, Transaction, TxType, Wallet
 from .fifo import (
     DisposalRow,
     FifoResult,
@@ -83,6 +83,10 @@ class TaxReport:
     warnings: list[str] = field(default_factory=list)
     rows_needing_price: int = 0
     internal_transfers_matched: int = 0
+    # Acquisitions (operations) that feed the reported disposals but lack an EUR
+    # cost — complete these for an exact figure.
+    unpriced_inputs: list[dict] = field(default_factory=list)
+    untraced: list[dict] = field(default_factory=list)  # disposals with no acquisition on record
 
     @property
     def capital_gains_total(self) -> Decimal:
@@ -156,6 +160,8 @@ def report_to_dict(report: "TaxReport") -> dict:
         "avisos": report.warnings,
         "filas_sin_precio": report.rows_needing_price,
         "transferencias_internas_emparejadas": report.internal_transfers_matched,
+        "adquisiciones_sin_precio": report.unpriced_inputs,
+        "disposiciones_sin_adquisicion": report.untraced,
     }
 
 
@@ -268,6 +274,93 @@ def build_balances(session: Session, year: int | None = None) -> list[dict]:
         })
     out.sort(key=lambda d: d["activo"])
     return out
+
+
+def _describe_movements(session: Session, ids: set[int]) -> list[dict]:
+    """Turn acquisition movement ids into editable operation descriptions."""
+    if not ids:
+        return []
+    rows = session.exec(
+        select(Movement, Transaction, Asset)
+        .join(Transaction, Movement.transaction_id == Transaction.id)
+        .join(Asset, Movement.asset_id == Asset.id)
+        .where(Movement.id.in_(ids))
+    ).all()
+    wallet_labels = dict(session.exec(select(Wallet.id, Wallet.label)).all())
+    out = []
+    for mv, tx, a in rows:
+        out.append({
+            "movimiento_id": mv.id,
+            "activo": a.symbol,
+            "cantidad": float(mv.amount),
+            "fecha": tx.datetime_utc.date().isoformat(),
+            "origen": tx.source,
+            "wallet": wallet_labels.get(tx.wallet_id),
+            "tipo": tx.type.value,
+            "tx_hash": tx.tx_hash,
+        })
+    out.sort(key=lambda d: (d["activo"], d["fecha"]))
+    return out
+
+
+def build_traced_report(
+    session: Session, disposal_source: str, year: int | None = None
+) -> TaxReport:
+    """Most-exact FIFO for one ledger's disposals: runs GLOBAL FIFO (so cost basis
+    traces to the real on-chain acquisition via internal-transfer matching), then
+    reports only disposals whose sell side is ``disposal_source`` (e.g. binance).
+    Lists the unpriced acquisitions feeding those disposals so they can be fixed.
+    """
+    events = load_events(session)
+    internal = match_internal_transfers(events)
+    fifo: FifoResult = run_fifo(events)
+    report = TaxReport(year=year or 0)
+    report.internal_transfers_matched = internal
+
+    details: dict[str, AssetDetail] = {}
+    unpriced_ids: set[int] = set()
+    untraced: dict[str, Decimal] = defaultdict(lambda: ZERO)
+
+    for row in fifo.disposals:
+        if row.sell_source != disposal_source:
+            continue
+        if year is not None and row.sold_at.year != year:
+            continue
+        if row.needs_price:
+            report.rows_needing_price += 1
+        if row.cost_missing:
+            if row.buy_movement_id is not None:
+                unpriced_ids.add(row.buy_movement_id)
+            else:
+                untraced[row.symbol] += row.quantity
+        if row.category == "spot":
+            report.spot.add(row)
+        elif row.category == "gift_sent":
+            report.gifts_sent.add(row)
+        elif row.category == "lost":
+            report.lost_eur += row.cost_basis_eur
+        elif row.category == "stolen":
+            report.stolen_eur += row.cost_basis_eur
+        if row.category in ("spot", "gift_sent"):
+            d = details.setdefault(row.fifo_key, AssetDetail(row.fifo_key, row.symbol))
+            d.rows.append(row)
+
+    report.details = sorted(details.values(), key=lambda d: d.symbol)
+    report.unpriced_inputs = _describe_movements(session, unpriced_ids)
+    report.untraced = [
+        {"activo": k, "cantidad_sin_origen": float(v)} for k, v in sorted(untraced.items())
+    ]
+    if report.unpriced_inputs:
+        report.warnings.append(
+            f"{len(report.unpriced_inputs)} adquisiciones que alimentan estas ventas "
+            "no tienen precio EUR. Complétalas para una cifra exacta."
+        )
+    if report.untraced:
+        report.warnings.append(
+            "Algunas ventas no tienen adquisición trazable (posible actividad previa "
+            "a la residencia o falta una wallet): coste base 0."
+        )
+    return report
 
 
 def build_report(

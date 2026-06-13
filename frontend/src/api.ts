@@ -86,6 +86,17 @@ export interface Report {
   }>;
   avisos: string[];
   filas_sin_precio: number;
+  adquisiciones_sin_precio?: Array<{
+    movimiento_id: number;
+    activo: string;
+    cantidad: number;
+    fecha: string;
+    origen: string;
+    wallet: string | null;
+    tipo: string;
+    tx_hash: string | null;
+  }>;
+  disposiciones_sin_adquisicion?: Array<{ activo: string; cantidad_sin_origen: number }>;
 }
 
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -135,16 +146,18 @@ export const api = {
   report: (year: number) => http<Report>(`/api/reports/${year}`),
   reportPdfUrl: (year: number) => `/api/reports/${year}/pdf`,
 
-  reportScoped: (source?: string, year?: number) => {
+  reportScoped: (source?: string, year?: number, mode: "isolated" | "traced" = "isolated") => {
     const q = new URLSearchParams();
     if (source) q.set("source", source);
     if (year) q.set("year", String(year));
+    q.set("mode", mode);
     return http<Report>(`/api/reports/scoped?${q.toString()}`);
   },
-  reportScopedPdfUrl: (source?: string, year?: number) => {
+  reportScopedPdfUrl: (source?: string, year?: number, mode: "isolated" | "traced" = "isolated") => {
     const q = new URLSearchParams();
     if (source) q.set("source", source);
     if (year) q.set("year", String(year));
+    q.set("mode", mode);
     return `/api/reports/scoped/pdf?${q.toString()}`;
   },
 

@@ -78,6 +78,8 @@ class DisposalRow:
     gain_eur: Decimal
     category: str                   # spot / gift_sent / lost / stolen
     needs_price: bool = False       # valuation was missing somewhere
+    buy_movement_id: int | None = None   # acquisition lot feeding this disposal
+    cost_missing: bool = False           # the consumed lot had no EUR cost basis
 
 
 @dataclass
@@ -98,6 +100,7 @@ class _Lot:
     acquired_at: datetime
     source: str
     missing_cost: bool
+    movement_id: int | None = None
 
 
 @dataclass
@@ -160,6 +163,7 @@ def run_fifo(events: list[LedgerEvent]) -> FifoResult:
             queues[ev.fifo_key].append(_Lot(
                 remaining=ev.amount, cost_per_unit=cost_per_unit,
                 acquired_at=ev.when, source=ev.source, missing_cost=missing,
+                movement_id=ev.movement_id,
             ))
         elif role == "dispose":
             _consume(ev, queues[ev.fifo_key], result)
@@ -184,7 +188,7 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult) -> None:
                 acquired_at=None, sold_at=ev.when, buy_source="(desconocido)",
                 sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
                 gain_eur=proceeds - cost, category=category,
-                needs_price=proceeds_per_unit is None,
+                needs_price=proceeds_per_unit is None, cost_missing=True,
             ))
             qty_left = ZERO
             break
@@ -199,6 +203,7 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult) -> None:
             sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
             gain_eur=proceeds - cost, category=category,
             needs_price=(proceeds_per_unit is None) or lot.missing_cost,
+            buy_movement_id=lot.movement_id, cost_missing=lot.missing_cost,
         ))
         lot.remaining -= take
         qty_left -= take

@@ -9,9 +9,10 @@ export default function Reports() {
   const report = useQuery({ queryKey: ["report", year], queryFn: () => api.report(year) });
   const [msg, setMsg] = useState<string | null>(null);
   const [showScoped, setShowScoped] = useState(false);
+  const [mode, setMode] = useState<"isolated" | "traced">("traced");
   const scoped = useQuery({
-    queryKey: ["report-scoped", "binance"],
-    queryFn: () => api.reportScoped("binance"),
+    queryKey: ["report-scoped", "binance", mode],
+    queryFn: () => api.reportScoped("binance", undefined, mode),
     enabled: showScoped,
   });
 
@@ -54,10 +55,17 @@ export default function Reports() {
               valorados a precio de mercado histórico en su fecha.
             </div>
           </div>
-          <button className="btn secondary" onClick={() => setShowScoped((v) => !v)}>
-            {showScoped ? "Ocultar" : "Generar"}
-          </button>
+          <div className="row">
+            <select value={mode} onChange={(e) => setMode(e.target.value as "isolated" | "traced")}>
+              <option value="traced">Trazado (coste real de compra)</option>
+              <option value="isolated">Aislado (valor al depositar)</option>
+            </select>
+            <button className="btn secondary" onClick={() => setShowScoped((v) => !v)}>
+              {showScoped ? "Ocultar" : "Generar"}
+            </button>
+          </div>
         </div>
+        {showScoped && scoped.isLoading && <p className="muted" style={{ marginTop: 12 }}>Calculando FIFO…</p>}
         {showScoped && scoped.data && (
           <div style={{ marginTop: 12 }}>
             <div className="cards">
@@ -76,10 +84,33 @@ export default function Reports() {
                 <div className="value">{eur(scoped.data.resumen.ganancias_capital.al_contado.coste_adquisicion)}</div>
               </div>
             </div>
-            {scoped.data.filas_sin_precio > 0 && (
-              <div className="warn">⚠ {scoped.data.filas_sin_precio} depósitos sin precio: pulsa “Resolver precios” arriba.</div>
+            {(scoped.data.adquisiciones_sin_precio?.length ?? 0) > 0 && (
+              <div className="card" style={{ background: "rgba(210,153,34,0.08)" }}>
+                <strong>⚠ Operaciones a completar ({scoped.data.adquisiciones_sin_precio!.length})</strong>
+                <div className="muted" style={{ fontSize: 12, margin: "4px 0 8px" }}>
+                  Adquisiciones que alimentan estas ventas y no tienen precio. Pulsa “Resolver precios” o valóralas en Transacciones.
+                </div>
+                <table>
+                  <thead><tr><th>Activo</th><th className="num">Cantidad</th><th>Fecha</th><th>Origen</th><th>Wallet</th></tr></thead>
+                  <tbody>
+                    {scoped.data.adquisiciones_sin_precio!.slice(0, 30).map((u) => (
+                      <tr key={u.movimiento_id}>
+                        <td>{u.activo}</td><td className="num mono">{u.cantidad}</td>
+                        <td className="muted">{u.fecha}</td><td><span className="pill">{u.origen}</span></td>
+                        <td className="muted">{u.wallet}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
-            <a className="btn" href={api.reportScopedPdfUrl("binance")} target="_blank" rel="noreferrer">
+            {(scoped.data.disposiciones_sin_adquisicion?.length ?? 0) > 0 && (
+              <div className="warn">
+                Ventas sin adquisición trazable (coste 0):{" "}
+                {scoped.data.disposiciones_sin_adquisicion!.map((u) => `${u.cantidad_sin_origen} ${u.activo}`).join(", ")}
+              </div>
+            )}
+            <a className="btn" href={api.reportScopedPdfUrl("binance", undefined, mode)} target="_blank" rel="noreferrer">
               Descargar PDF (Binance)
             </a>
           </div>

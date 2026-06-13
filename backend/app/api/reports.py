@@ -9,32 +9,42 @@ from sqlmodel import Session
 
 from ..db import get_session
 from ..tax.report import render_report_pdf
-from ..tax.service import build_report, report_to_dict
+from ..tax.service import build_report, build_traced_report, report_to_dict
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
+
+
+def _scoped(session: Session, source: Optional[str], year: Optional[int], mode: str):
+    # mode="isolated": FIFO only over `source` moves (deposits valued at market).
+    # mode="traced":   GLOBAL FIFO, report only `source` disposals (exact cost).
+    if mode == "traced" and source:
+        return build_traced_report(session, source, year)
+    return build_report(session, year, source)
 
 
 @router.get("/scoped")
 def report_scoped_json(
     source: Optional[str] = None,
     year: Optional[int] = None,
+    mode: str = "isolated",
     session: Session = Depends(get_session),
 ) -> dict:
     """FIFO report restricted to one ledger (e.g. source=binance) and/or year.
 
-    For the Spanish-residency case: source=binance resolves FIFO only over the
-    declared Binance moves, valuing crypto deposits at historical market price.
+    mode=isolated values crypto deposits at historical market price; mode=traced
+    runs global FIFO so cost basis traces to the real on-chain acquisition.
     """
-    return report_to_dict(build_report(session, year, source))
+    return report_to_dict(_scoped(session, source, year, mode))
 
 
 @router.get("/scoped/pdf")
 def report_scoped_pdf(
     source: Optional[str] = None,
     year: Optional[int] = None,
+    mode: str = "isolated",
     session: Session = Depends(get_session),
 ) -> Response:
-    report = build_report(session, year, source)
+    report = _scoped(session, source, year, mode)
     pdf = render_report_pdf(report)
     tag = source or "todos"
     return Response(
