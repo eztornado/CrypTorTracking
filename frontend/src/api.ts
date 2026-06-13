@@ -111,8 +111,10 @@ export const api = {
     }),
   deleteWallet: (id: number) =>
     http<{ deleted: number }>(`/api/wallets/${id}`, { method: "DELETE" }),
-  syncWallet: (id: number) =>
-    http<Record<string, unknown>>(`/api/wallets/${id}/sync`, { method: "POST" }),
+  syncWallet: (id: number, reset = false) =>
+    http<Record<string, unknown>>(`/api/wallets/${id}/sync${reset ? "?reset=true" : ""}`, {
+      method: "POST",
+    }),
 
   listTransactions: (params: Record<string, string | number | boolean | undefined>) => {
     const q = new URLSearchParams();

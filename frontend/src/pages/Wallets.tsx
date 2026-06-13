@@ -35,10 +35,12 @@ export default function Wallets() {
   });
 
   const sync = useMutation({
-    mutationFn: (id: number) => api.syncWallet(id),
-    onSuccess: () => {
+    mutationFn: ({ id, reset }: { id: number; reset?: boolean }) => api.syncWallet(id, reset),
+    onSuccess: (_d, v) => {
       qc.invalidateQueries({ queryKey: ["wallets"] });
-      flash("Sincronización iniciada en segundo plano. El progreso se actualiza solo.");
+      flash(v.reset
+        ? "Re-sync limpio iniciado: borra y vuelve a traer todo."
+        : "Sincronización iniciada en segundo plano. El progreso se actualiza solo.");
     },
     onError: (e: Error) => flash(e.message, true),
   });
@@ -113,9 +115,20 @@ export default function Wallets() {
                   <button
                     className="btn sm secondary"
                     disabled={w.sync_status === "running"}
-                    onClick={() => sync.mutate(w.id)}
+                    onClick={() => sync.mutate({ id: w.id })}
                   >
                     {w.sync_status === "running" ? "Sincronizando…" : "Sincronizar"}
+                  </button>
+                  <button
+                    className="btn sm secondary"
+                    disabled={w.sync_status === "running"}
+                    title="Borra y vuelve a traer todo (usar tras el fix de Solana/Sui)"
+                    onClick={() => {
+                      if (confirm(`¿Re-sync limpio de "${w.label}"? Borra sus transacciones y las vuelve a traer.`))
+                        sync.mutate({ id: w.id, reset: true });
+                    }}
+                  >
+                    ↻ limpio
                   </button>
                   <button className="btn sm danger" onClick={() => del.mutate(w.id)}>Eliminar</button>
                 </td>

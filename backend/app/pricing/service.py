@@ -17,6 +17,22 @@ from .providers import (
 )
 
 
+def _is_placeholder_symbol(asset: Asset) -> bool:
+    """True if the asset's symbol is an auto-generated mint/address prefix."""
+    if asset.symbol in ("UNKNOWN", "NFT"):
+        return True
+    if asset.contract_address:
+        return asset.symbol.upper() == asset.contract_address[:6].upper()
+    return False
+
+
+def _backfill_symbol(session: Session, asset: Asset, dl_symbol: Optional[str]) -> None:
+    """Replace a placeholder symbol with the real one from DefiLlama."""
+    if dl_symbol and _is_placeholder_symbol(asset) and dl_symbol.upper() != asset.symbol:
+        asset.symbol = dl_symbol.upper()
+        session.add(asset)
+
+
 def _cached(session: Session, cache_key: str, day: date) -> Optional[PriceCache]:
     return session.exec(
         select(PriceCache).where(PriceCache.cache_key == cache_key, PriceCache.day == day)
@@ -48,13 +64,14 @@ def resolve_price_eur(
     if cached and cached.price_eur is not None:
         return cached.price_eur, cached.source
 
-    usd = fetch_defillama_usd(coin_id, day, client)
+    usd, dl_symbol = fetch_defillama_usd(coin_id, day, client)
     if usd is None:
         return None, "not-found"
     fx = fetch_usd_to_eur(day, client)
     if fx is None:
         return None, "fx-missing"
     eur = usd * fx
+    _backfill_symbol(session, asset, dl_symbol)
 
     pc = cached or PriceCache(cache_key=cache_key, day=day)
     pc.price_usd, pc.price_eur, pc.source = usd, eur, "defillama"

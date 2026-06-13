@@ -25,8 +25,13 @@ def is_running(wallet_id: int) -> bool:
         return wallet_id in _running
 
 
-def start_sync(wallet_id: int) -> None:
-    """Validate and launch a background sync. Raises ValueError on bad config."""
+def start_sync(wallet_id: int, reset: bool = False) -> None:
+    """Validate and launch a background sync. Raises ValueError on bad config.
+
+    ``reset=True`` deletes the wallet's existing transactions first — needed to
+    re-pull Solana/Sui after the contract-casing fix, since corrupted (lowercased)
+    asset records cannot be repaired in place.
+    """
     with Session(engine) as session:
         wallet = session.get(Wallet, wallet_id)
         if not wallet:
@@ -42,18 +47,28 @@ def start_sync(wallet_id: int) -> None:
             raise ValueError("Esta wallet ya se está sincronizando.")
         _running.add(wallet_id)
 
-    threading.Thread(target=_run_job, args=(wallet_id,), daemon=True).start()
+    threading.Thread(target=_run_job, args=(wallet_id, reset), daemon=True).start()
 
 
-def _run_job(wallet_id: int) -> None:
+def _run_job(wallet_id: int, reset: bool = False) -> None:
     try:
         with Session(engine) as session:
             wallet = session.get(Wallet, wallet_id)
             connector = get_connector(wallet.chain)
             wallet.sync_status = "running"
-            wallet.sync_detail = "Iniciando…"
+            wallet.sync_detail = "Borrando datos previos…" if reset else "Iniciando…"
             session.add(wallet)
             session.commit()
+
+            if reset:
+                from ..models import Transaction
+                from sqlmodel import select as _select
+                old = session.exec(
+                    _select(Transaction).where(Transaction.wallet_id == wallet_id)
+                ).all()
+                for tx in old:
+                    session.delete(tx)
+                session.commit()
 
             totals = SyncResult()
             try:

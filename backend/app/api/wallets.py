@@ -102,18 +102,24 @@ def rename_wallet(
 
 
 @router.post("/{wallet_id}/sync")
-def sync_wallet_endpoint(wallet_id: int, session: Session = Depends(get_session)) -> dict:
-    """Launch a background sync; returns immediately. Poll wallets for progress."""
+def sync_wallet_endpoint(
+    wallet_id: int, reset: bool = False, session: Session = Depends(get_session)
+) -> dict:
+    """Launch a background sync; returns immediately. Poll wallets for progress.
+
+    ``?reset=true`` wipes the wallet's transactions first and re-pulls from
+    scratch (use after the Solana/Sui contract-casing fix).
+    """
     from ..chains.sync import start_sync
 
     w = session.get(Wallet, wallet_id)
     if not w:
         raise HTTPException(404, "Wallet no encontrada.")
     try:
-        start_sync(wallet_id)
+        start_sync(wallet_id, reset=reset)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"wallet_id": wallet_id, "status": "running", "started": True}
+    return {"wallet_id": wallet_id, "status": "running", "started": True, "reset": reset}
 
 
 @router.delete("/{wallet_id}")

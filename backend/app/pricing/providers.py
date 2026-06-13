@@ -48,8 +48,11 @@ def defillama_coin_id(asset: Asset) -> Optional[str]:
     return None
 
 
-def fetch_defillama_usd(coin_id: str, day: date, client: httpx.Client) -> Optional[Decimal]:
-    """Historical USD price at ~noon UTC of the given day."""
+def fetch_defillama_usd(
+    coin_id: str, day: date, client: httpx.Client
+) -> tuple[Optional[Decimal], Optional[str]]:
+    """Historical USD price at ~noon UTC of the given day, plus the token symbol
+    DefiLlama reports (used to fix placeholder names)."""
     ts = int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp())
     url = f"{settings.defillama_base}/prices/historical/{ts}/{coin_id}"
     try:
@@ -58,10 +61,10 @@ def fetch_defillama_usd(coin_id: str, day: date, client: httpx.Client) -> Option
         coins = resp.json().get("coins", {})
         entry = coins.get(coin_id)
         if entry and "price" in entry:
-            return Decimal(str(entry["price"]))
+            return Decimal(str(entry["price"])), entry.get("symbol")
     except (httpx.HTTPError, ValueError, KeyError):
-        return None
-    return None
+        return None, None
+    return None, None
 
 
 _FX_CACHE: dict[date, Decimal] = {}
