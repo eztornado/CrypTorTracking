@@ -29,6 +29,7 @@ class WalletOut(BaseModel):
     kind: WalletKind
     last_synced_at: Optional[datetime]
     tx_count: int
+    chains: list[str] = []          # distinct chains actually present in the ledger
     sync_status: str = "idle"
     sync_detail: Optional[str] = None
 
@@ -43,10 +44,18 @@ def list_wallets(session: Session = Depends(get_session)) -> list[WalletOut]:
             )
         ).all()
     )
+    # Distinct chains actually present per wallet (an EVM wallet spans many).
+    chains_map: dict[int, list[str]] = {}
+    for wid, source in session.exec(
+        select(Transaction.wallet_id, Transaction.source).distinct()
+    ).all():
+        chains_map.setdefault(wid, []).append(source)
+
     return [
         WalletOut(
             id=w.id, label=w.label, address=w.address, chain=w.chain, kind=w.kind,
             last_synced_at=w.last_synced_at, tx_count=counts.get(w.id, 0),
+            chains=sorted(chains_map.get(w.id, [])),
             sync_status=w.sync_status or "idle", sync_detail=w.sync_detail,
         )
         for w in wallets

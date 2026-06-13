@@ -82,7 +82,14 @@ export default function Wallets() {
             {(wallets.data ?? []).map((w) => (
               <tr key={w.id}>
                 <td>{w.label}</td>
-                <td><span className="pill">{w.chain?.toUpperCase()}</span></td>
+                <td>
+                  <div className="row" style={{ gap: 4 }}>
+                    {(w.chains.length > 0 ? w.chains : w.chain ? [w.chain] : []).map((c) => (
+                      <span key={c} className="pill">{c.toUpperCase()}</span>
+                    ))}
+                    {w.chains.length === 0 && !w.chain && <span className="muted">—</span>}
+                  </div>
+                </td>
                 <td className="mono">{truncate(w.address)}</td>
                 <td className="num">{w.tx_count.toLocaleString("es-ES")}</td>
                 <td className="muted">
