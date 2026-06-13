@@ -1,0 +1,120 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../api";
+import { eur, num, shortDate, YEARS } from "../lib";
+
+export default function Reports() {
+  const qc = useQueryClient();
+  const [year, setYear] = useState(2025);
+  const report = useQuery({ queryKey: ["report", year], queryFn: () => api.report(year) });
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const resolve = useMutation({
+    mutationFn: api.resolvePrices,
+    onSuccess: (r) => {
+      setMsg(`Resueltos ${r.resolved} precios; ${r.failed} sin valorar.`);
+      qc.invalidateQueries({ queryKey: ["report"] });
+      setTimeout(() => setMsg(null), 5000);
+    },
+  });
+
+  const d = report.data;
+  const cap = d?.resumen.ganancias_capital;
+  const income = Object.entries(d?.resumen.ingresos_generales ?? {}).filter(([k]) => k !== "total");
+
+  return (
+    <div>
+      <h1>Informe fiscal</h1>
+      <p className="subtitle">Cálculo FIFO global por activo. Estructura compatible con la declaración española.</p>
+
+      <div className="card">
+        <div className="row">
+          <select value={year} onChange={(e) => setYear(Number(e.target.value))}>
+            {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+          <button className="btn secondary" disabled={resolve.isPending} onClick={() => resolve.mutate()}>
+            {resolve.isPending ? "Resolviendo…" : "Resolver precios"}
+          </button>
+          <a className="btn" href={api.reportPdfUrl(year)} target="_blank" rel="noreferrer">Descargar PDF</a>
+        </div>
+      </div>
+
+      {d?.filas_sin_precio ? (
+        <div className="warn">
+          ⚠ {d.filas_sin_precio} disposiciones sin precio EUR. Pulsa “Resolver precios” o
+          corrígelas en Transacciones para un informe exacto.
+        </div>
+      ) : null}
+
+      {cap && (
+        <div className="cards">
+          <div className="card stat">
+            <div className="label">Ganancia/pérdida de capital</div>
+            <div className="value" style={{ color: cap.total >= 0 ? "var(--green)" : "var(--red)" }}>{eur(cap.total)}</div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{cap.nota}</div>
+          </div>
+          <div className="card stat">
+            <div className="label">Precio de venta</div>
+            <div className="value">{eur(cap.al_contado.precio_venta)}</div>
+          </div>
+          <div className="card stat">
+            <div className="label">Coste de adquisición</div>
+            <div className="value">{eur(cap.al_contado.coste_adquisicion)}</div>
+          </div>
+          <div className="card stat">
+            <div className="label">Ingresos generales</div>
+            <div className="value">{eur(d?.resumen.ingresos_generales.total ?? 0)}</div>
+          </div>
+        </div>
+      )}
+
+      {income.length > 0 && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Ingresos generales</h2>
+          <table>
+            <tbody>
+              {income.map(([k, v]) => (
+                <tr key={k}><td>{k.replace(/_/g, " ")}</td><td className="num">{eur(v)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <h2>Detalle por activo</h2>
+      {(d?.detalle_por_activo ?? []).map((a) => (
+        <div className="card" key={a.fifo_key} style={{ padding: 0 }}>
+          <div className="row" style={{ padding: "12px 16px", justifyContent: "space-between" }}>
+            <strong>{a.activo}</strong>
+            <span className={a.ganancia_eur >= 0 ? "pos" : "neg"}>{eur(a.ganancia_eur)}</span>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th className="num">Cantidad</th><th>Adquisición</th><th>Venta</th>
+                <th className="num">Base coste</th><th className="num">Ingresos</th><th className="num">Beneficio</th>
+              </tr>
+            </thead>
+            <tbody>
+              {a.operaciones.map((r, i) => (
+                <tr key={i}>
+                  <td className="num mono">{num(r.cantidad)}</td>
+                  <td className="muted">{r.fecha_adquisicion ? shortDate(r.fecha_adquisicion) : "—"}</td>
+                  <td className="muted">{shortDate(r.fecha_venta)}</td>
+                  <td className="num">{eur(r.base_coste_eur)}</td>
+                  <td className="num">{eur(r.ingresos_eur)}</td>
+                  <td className={`num ${r.beneficio_eur >= 0 ? "pos" : "neg"}`}>
+                    {eur(r.beneficio_eur)}{r.sin_precio && <span className="tag-need"> *</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+      {d?.detalle_por_activo.length === 0 && <div className="empty">Sin disposiciones en {year}.</div>}
+
+      {msg && <div className="toast">{msg}</div>}
+    </div>
+  );
+}

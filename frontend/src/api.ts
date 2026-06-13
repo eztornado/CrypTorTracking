@@ -1,0 +1,138 @@
+// Typed client for the CrypTorTracking backend.
+
+export type Chain = "bsc" | "base" | "linea" | "hype" | "solana" | "sui" | "hedera" | "binance" | "manual";
+
+export interface Wallet {
+  id: number;
+  label: string;
+  address: string | null;
+  chain: Chain | null;
+  kind: string;
+  last_synced_at: string | null;
+  tx_count: number;
+}
+
+export interface Movement {
+  id: number;
+  direction: "in" | "out" | "fee";
+  symbol: string;
+  asset_id: number;
+  amount: string;
+  value_eur: string | null;
+  price_eur: string | null;
+  price_source: string | null;
+  price_is_manual: boolean;
+  needs_price: boolean;
+}
+
+export interface Transaction {
+  id: number;
+  datetime_utc: string;
+  type: string;
+  source: string;
+  wallet_id: number | null;
+  wallet_label: string | null;
+  tx_hash: string | null;
+  notes: string | null;
+  movements: Movement[];
+}
+
+export interface Balance {
+  fifo_key: string;
+  activo: string;
+  cantidad: number;
+  coste_base_eur: number;
+  coste_medio_eur: number;
+}
+
+export interface ReportDetailRow {
+  cantidad: number;
+  fecha_adquisicion: string | null;
+  fecha_venta: string;
+  origen_compra: string;
+  origen_venta: string;
+  base_coste_eur: number;
+  ingresos_eur: number;
+  beneficio_eur: number;
+  categoria: string;
+  sin_precio: boolean;
+}
+
+export interface Report {
+  year: number;
+  resumen: {
+    ganancias_capital: {
+      al_contado: { precio_venta: number; coste_adquisicion: number; ganancia: number };
+      regalos_enviados: { precio_venta: number; coste_adquisicion: number; ganancia: number };
+      total: number;
+      nota: string;
+    };
+    ingresos_generales: Record<string, number>;
+    ingresos_no_imponibles: number;
+    otros: { monedas_perdidas: number; monedas_robadas: number };
+  };
+  detalle_por_activo: Array<{
+    activo: string;
+    fifo_key: string;
+    coste_eur: number;
+    ingresos_eur: number;
+    ganancia_eur: number;
+    operaciones: ReportDetailRow[];
+  }>;
+  avisos: string[];
+  filas_sin_precio: number;
+}
+
+async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw new Error((detail as any).detail || `${res.status} ${res.statusText}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  listWallets: () => http<Wallet[]>("/api/wallets"),
+  createWallet: (body: Partial<Wallet>) =>
+    http<Wallet>("/api/wallets", { method: "POST", body: JSON.stringify(body) }),
+  deleteWallet: (id: number) =>
+    http<{ deleted: number }>(`/api/wallets/${id}`, { method: "DELETE" }),
+  syncWallet: (id: number) =>
+    http<Record<string, unknown>>(`/api/wallets/${id}/sync`, { method: "POST" }),
+
+  listTransactions: (params: Record<string, string | number | boolean | undefined>) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));
+    return http<Transaction[]>(`/api/transactions?${q.toString()}`);
+  },
+  setValuation: (movementId: number, value_eur: string) =>
+    http<Movement>(`/api/transactions/movements/${movementId}/valuation`, {
+      method: "PATCH",
+      body: JSON.stringify({ value_eur }),
+    }),
+
+  balances: (year?: number) =>
+    http<{ year: number | null; holdings: Balance[]; total_coste_base_eur: number; num_activos: number }>(
+      `/api/balances${year ? `?year=${year}` : ""}`,
+    ),
+
+  report: (year: number) => http<Report>(`/api/reports/${year}`),
+  reportPdfUrl: (year: number) => `/api/reports/${year}/pdf`,
+
+  resolvePrices: () =>
+    http<{ resolved: number; failed: number; failures: string[] }>("/api/prices/resolve", {
+      method: "POST",
+    }),
+
+  importBinance: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/imports/binance", { method: "POST", body: form });
+    if (!res.ok) throw new Error((await res.json()).detail || "Error al importar");
+    return res.json();
+  },
+};
