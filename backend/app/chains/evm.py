@@ -234,22 +234,30 @@ class MultiEvmConnector(ChainConnector):
 
     def iter_transfer_batches(self, address: str):
         for chain in self.chains:
-            provider = evm_provider(chain)
-            if provider is None:
+            conn = self._connector_for(chain)
+            if conn is None:
                 continue
-            conn = EvmConnector(provider)
             try:
                 transfers = conn.fetch_transfers(address)
             except _ProviderError as exc:
                 self.warnings.append(f"{chain.value}: {exc}")
                 continue
-            except httpx.HTTPError as exc:
-                self.warnings.append(f"{chain.value}: error de red ({exc})")
+            except (httpx.HTTPError, RuntimeError) as exc:
+                self.warnings.append(f"{chain.value}: {str(exc)[:90]}")
                 continue
             for t in transfers:
                 t.chain = chain
             if transfers:
                 yield transfers
+
+    @staticmethod
+    def _connector_for(chain: Chain):
+        # BSC: Etherscan free tier blocks it -> use Ankr if a key is configured.
+        if chain == Chain.BSC and settings.ankr_api_key:
+            from .ankr import AnkrConnector
+            return AnkrConnector(chain)
+        provider = evm_provider(chain)
+        return EvmConnector(provider) if provider else None
 
     def fetch_transfers(self, address: str) -> list[RawTransfer]:
         out: list[RawTransfer] = []

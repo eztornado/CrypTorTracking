@@ -36,7 +36,8 @@ class Settings(BaseSettings):
     http_timeout_seconds: float = 30.0
 
     # Block explorer / RPC keys (optional; set the ones you have).
-    etherscan_api_key: str = ""        # Etherscan v2 multichain (BSC, BASE, LINEA...)
+    etherscan_api_key: str = ""        # Etherscan v2 multichain (ETH, LINEA, ARB, POLYGON...)
+    ankr_api_key: str = ""             # Ankr Advanced API (used for BSC; free tier OK)
     hyperevm_explorer_base: str = ""   # HyperEVM (HYPE) explorer API base, if available
     solana_rpc_url: str = "https://api.mainnet-beta.solana.com"
     helius_api_key: str = ""           # optional, richer Solana history
