@@ -68,6 +68,28 @@ def create_wallet(body: WalletCreate, session: Session = Depends(get_session)) -
     )
 
 
+@router.post("/{wallet_id}/sync")
+def sync_wallet_endpoint(wallet_id: int, session: Session = Depends(get_session)) -> dict:
+    """Pull on-chain transfers for the wallet and normalise them into ledger rows."""
+    from ..chains.sync import sync_wallet
+
+    w = session.get(Wallet, wallet_id)
+    if not w:
+        raise HTTPException(404, "Wallet no encontrada.")
+    try:
+        result = sync_wallet(session, w)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {
+        "wallet_id": wallet_id,
+        "new_transactions": result.new_transactions,
+        "new_movements": result.new_movements,
+        "skipped_existing": result.skipped_existing,
+        "needs_price": result.needs_price,
+        "warnings": result.warnings,
+    }
+
+
 @router.delete("/{wallet_id}")
 def delete_wallet(wallet_id: int, session: Session = Depends(get_session)) -> dict:
     w = session.get(Wallet, wallet_id)
