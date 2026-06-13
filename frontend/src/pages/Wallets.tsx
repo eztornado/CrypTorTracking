@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, Chain } from "../api";
 import { dateTime, truncate } from "../lib";
 
-const CHAINS: Chain[] = ["linea", "base", "bsc", "arbitrum", "polygon", "avax", "hype", "solana", "sui"];
+const CHAINS: Chain[] = ["linea", "base", "bsc", "arbitrum", "polygon", "avax", "hype", "solana", "sui", "hedera"];
 
 export default function Wallets() {
   const qc = useQueryClient();

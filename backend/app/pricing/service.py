@@ -13,6 +13,7 @@ from ..models import Asset, Movement, PriceCache, PriceOverride, Transaction
 from .providers import (
     defillama_coin_id,
     fetch_defillama_usd,
+    fetch_geckoterminal_usd,
     fetch_usd_to_eur,
 )
 
@@ -42,11 +43,11 @@ def _cached(session: Session, cache_key: str, day: date) -> Optional[PriceCache]
 def resolve_price_eur(
     session: Session, asset: Asset, day: date, client: httpx.Client
 ) -> tuple[Optional[Decimal], str]:
-    """Return (price_eur, source). Tries manual override, cache, then DefiLlama."""
+    """Return (price_eur, source). Order: manual override, cache, DefiLlama,
+    then GeckoTerminal (DEX-native; covers memecoins, but only ≤180 days free)."""
     if asset.is_fiat:
         return (Decimal("1") if asset.symbol.upper() == "EUR" else None, "fiat")
 
-    # 1) manual override for this asset+day
     override = session.exec(
         select(PriceOverride).where(
             PriceOverride.asset_id == asset.id, PriceOverride.day == day
@@ -55,28 +56,40 @@ def resolve_price_eur(
     if override:
         return override.price_eur, "manual"
 
-    coin_id = defillama_coin_id(asset)
-    if not coin_id:
-        return None, "no-id"
-
-    cache_key = f"dl:{coin_id}"
+    cache_key = f"a:{asset.id}"
     cached = _cached(session, cache_key, day)
     if cached and cached.price_eur is not None:
         return cached.price_eur, cached.source
 
-    usd, dl_symbol = fetch_defillama_usd(coin_id, day, client)
+    # --- try DefiLlama, then GeckoTerminal ---
+    usd: Optional[Decimal] = None
+    source = "not-found"
+    coin_id = defillama_coin_id(asset)
+    if coin_id:
+        usd, dl_symbol = fetch_defillama_usd(coin_id, day, client)
+        if usd is not None:
+            source = "defillama"
+            _backfill_symbol(session, asset, dl_symbol)
+
+    if usd is None and asset.contract_address and asset.chain:
+        gt_usd, gt_symbol = fetch_geckoterminal_usd(
+            asset.chain, asset.contract_address, day, client
+        )
+        _backfill_symbol(session, asset, gt_symbol)  # name fix even w/o price
+        if gt_usd is not None:
+            usd, source = gt_usd, "geckoterminal"
+
     if usd is None:
-        return None, "not-found"
+        return None, source
     fx = fetch_usd_to_eur(day, client)
     if fx is None:
         return None, "fx-missing"
     eur = usd * fx
-    _backfill_symbol(session, asset, dl_symbol)
 
     pc = cached or PriceCache(cache_key=cache_key, day=day)
-    pc.price_usd, pc.price_eur, pc.source = usd, eur, "defillama"
+    pc.price_usd, pc.price_eur, pc.source = usd, eur, source
     session.add(pc)
-    return eur, "defillama"
+    return eur, source
 
 
 def value_missing_movements(session: Session, limit: int = 1000) -> dict:

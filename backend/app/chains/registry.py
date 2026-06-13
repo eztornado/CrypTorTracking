@@ -6,6 +6,7 @@ from typing import Optional
 from ..models import Chain
 from .base import ChainConnector
 from .evm import EvmConnector, MultiEvmConnector, evm_provider
+from .hedera import HederaConnector
 from .solana import SolanaConnector
 from .sui import SuiConnector
 
@@ -26,5 +27,6 @@ def get_connector(chain: Optional[Chain]) -> Optional[ChainConnector]:
         return SuiConnector()
     if chain == Chain.SOLANA:
         return SolanaConnector()
-    # Hedera connector added later (deferred by the user).
+    if chain == Chain.HEDERA:
+        return HederaConnector()
     return None

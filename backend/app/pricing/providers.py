@@ -67,6 +67,81 @@ def fetch_defillama_usd(
     return None, None
 
 
+# --- GeckoTerminal (DEX-native; covers memecoins DefiLlama misses) ----------- #
+# Free OHLCV is limited to ~180 days, but token names work at any age.
+GT_NETWORK = {
+    Chain.ETHEREUM: "eth",
+    Chain.BSC: "bsc",
+    Chain.BASE: "base",
+    Chain.LINEA: "linea",
+    Chain.ARBITRUM: "arbitrum",
+    Chain.POLYGON: "polygon_pos",
+    Chain.OPTIMISM: "optimism",
+    Chain.AVAX: "avax",
+    Chain.SOLANA: "solana",
+    Chain.SUI: "sui-network",
+    Chain.HEDERA: "hedera-hashgraph",
+}
+_GT_POOL_CACHE: dict[str, Optional[str]] = {}      # "net:addr" -> top pool addr
+_GT_SYMBOL_CACHE: dict[str, Optional[str]] = {}
+
+
+def _gt_get(client: httpx.Client, path: str, params: dict | None = None) -> Optional[dict]:
+    try:
+        r = client.get(f"{settings.geckoterminal_base}{path}", params=params or {},
+                       headers={"accept": "application/json"})
+        if r.status_code != 200:
+            return None
+        return r.json()
+    except httpx.HTTPError:
+        return None
+
+
+def gt_token_pool_and_symbol(
+    chain: Chain, contract: str, client: httpx.Client
+) -> tuple[Optional[str], Optional[str]]:
+    """Return (top_pool_address, symbol) for a token, cached per token."""
+    net = GT_NETWORK.get(chain)
+    if not net or not contract:
+        return None, None
+    key = f"{net}:{contract}"
+    if key in _GT_POOL_CACHE:
+        return _GT_POOL_CACHE[key], _GT_SYMBOL_CACHE.get(key)
+
+    data = _gt_get(client, f"/networks/{net}/tokens/{contract}/pools", {"page": 1})
+    pool = symbol = None
+    pools = (data or {}).get("data", []) if data else []
+    if pools:
+        attrs = pools[0].get("attributes", {})
+        pool = attrs.get("address")
+    info = _gt_get(client, f"/networks/{net}/tokens/{contract}")
+    if info:
+        symbol = info.get("data", {}).get("attributes", {}).get("symbol")
+    _GT_POOL_CACHE[key] = pool
+    _GT_SYMBOL_CACHE[key] = symbol
+    return pool, symbol
+
+
+def fetch_geckoterminal_usd(
+    chain: Chain, contract: str, day: date, client: httpx.Client
+) -> tuple[Optional[Decimal], Optional[str]]:
+    """Historical USD price (≤180 days) + symbol. Older dates return (None, symbol)."""
+    net = GT_NETWORK.get(chain)
+    pool, symbol = gt_token_pool_and_symbol(chain, contract, client)
+    if not net or not pool:
+        return None, symbol
+    ts = int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp())
+    data = _gt_get(client, f"/networks/{net}/pools/{pool}/ohlcv/day",
+                   {"aggregate": 1, "before_timestamp": ts, "limit": 1,
+                    "currency": "usd", "token": "base"})
+    if not data:
+        return None, symbol  # likely older than the free 180-day window
+    ohlcv = data.get("data", {}).get("attributes", {}).get("ohlcv_list", [])
+    if ohlcv and len(ohlcv[0]) >= 5 and ohlcv[0][4]:
+        return Decimal(str(ohlcv[0][4])), symbol  # close price
+    return None, symbol
+
+
 _FX_CACHE: dict[date, Decimal] = {}
 
 
