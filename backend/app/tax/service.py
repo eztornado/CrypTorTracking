@@ -270,16 +270,27 @@ def build_balances(session: Session, year: int | None = None) -> list[dict]:
     return out
 
 
-def build_report(session: Session, year: int) -> TaxReport:
+def build_report(
+    session: Session, year: int | None = None, source: str | None = None
+) -> TaxReport:
+    """FIFO capital-gains report.
+
+    ``year``   None = every year combined.
+    ``source`` None = all wallets/exchanges; e.g. "binance" restricts the FIFO to
+               just that ledger (deposits valued at historical market price). Used
+               for the Spanish-residency report scoped to declared Binance moves.
+    """
     events = load_events(session)
+    if source:
+        events = [e for e in events if e.source == source]
     internal = match_internal_transfers(events)
     fifo: FifoResult = run_fifo(events)
-    report = TaxReport(year=year)
+    report = TaxReport(year=year or 0)
     report.internal_transfers_matched = internal
 
     details: dict[str, AssetDetail] = {}
     for row in fifo.disposals:
-        if row.sold_at.year != year:
+        if year is not None and row.sold_at.year != year:
             continue
         if row.needs_price:
             report.rows_needing_price += 1
@@ -297,7 +308,7 @@ def build_report(session: Session, year: int) -> TaxReport:
             d.rows.append(row)
 
     for inc in fifo.income:
-        if inc.when.year != year:
+        if year is not None and inc.when.year != year:
             continue
         if inc.taxable:
             key = INCOME_LABELS.get(inc.tx_type, "otros_ingresos")

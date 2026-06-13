@@ -8,6 +8,12 @@ export default function Reports() {
   const [year, setYear] = useState(2025);
   const report = useQuery({ queryKey: ["report", year], queryFn: () => api.report(year) });
   const [msg, setMsg] = useState<string | null>(null);
+  const [showScoped, setShowScoped] = useState(false);
+  const scoped = useQuery({
+    queryKey: ["report-scoped", "binance"],
+    queryFn: () => api.reportScoped("binance"),
+    enabled: showScoped,
+  });
 
   const resolve = useMutation({
     mutationFn: api.resolvePrices,
@@ -37,6 +43,47 @@ export default function Reports() {
           </button>
           <a className="btn" href={api.reportPdfUrl(year)} target="_blank" rel="noreferrer">Descargar PDF</a>
         </div>
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <div>
+            <strong>Informe acotado a Binance (residencia en España)</strong>
+            <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+              FIFO solo sobre los movimientos del informe de Binance. Depósitos crypto
+              valorados a precio de mercado histórico en su fecha.
+            </div>
+          </div>
+          <button className="btn secondary" onClick={() => setShowScoped((v) => !v)}>
+            {showScoped ? "Ocultar" : "Generar"}
+          </button>
+        </div>
+        {showScoped && scoped.data && (
+          <div style={{ marginTop: 12 }}>
+            <div className="cards">
+              <div className="card stat">
+                <div className="label">Ganancia/pérdida (Binance)</div>
+                <div className="value" style={{ color: scoped.data.resumen.ganancias_capital.total >= 0 ? "var(--green)" : "var(--red)" }}>
+                  {eur(scoped.data.resumen.ganancias_capital.total)}
+                </div>
+              </div>
+              <div className="card stat">
+                <div className="label">Precio de venta</div>
+                <div className="value">{eur(scoped.data.resumen.ganancias_capital.al_contado.precio_venta)}</div>
+              </div>
+              <div className="card stat">
+                <div className="label">Coste de adquisición</div>
+                <div className="value">{eur(scoped.data.resumen.ganancias_capital.al_contado.coste_adquisicion)}</div>
+              </div>
+            </div>
+            {scoped.data.filas_sin_precio > 0 && (
+              <div className="warn">⚠ {scoped.data.filas_sin_precio} depósitos sin precio: pulsa “Resolver precios” arriba.</div>
+            )}
+            <a className="btn" href={api.reportScopedPdfUrl("binance")} target="_blank" rel="noreferrer">
+              Descargar PDF (Binance)
+            </a>
+          </div>
+        )}
       </div>
 
       {d?.filas_sin_precio ? (

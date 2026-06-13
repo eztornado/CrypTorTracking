@@ -48,10 +48,14 @@ def render_report_pdf(report: TaxReport) -> bytes:
     normal = styles["BodyText"]
     story = []
 
-    story.append(Paragraph(f"Informe fiscal para el ejercicio {report.year}", h1))
-    story.append(Paragraph(
-        f"Incluye las transacciones del 01.01.{report.year} al 31.12.{report.year}. "
-        "Método de cálculo: FIFO global por activo.", normal))
+    if report.year:
+        story.append(Paragraph(f"Informe fiscal para el ejercicio {report.year}", h1))
+        period = (f"Incluye las transacciones del 01.01.{report.year} al "
+                  f"31.12.{report.year}. ")
+    else:
+        story.append(Paragraph("Informe fiscal — todos los ejercicios", h1))
+        period = "Incluye todas las transacciones registradas en el alcance. "
+    story.append(Paragraph(period + "Método de cálculo: FIFO global por activo.", normal))
     story.append(Spacer(1, 8))
 
     # --- I. Resumen --------------------------------------------------------- #

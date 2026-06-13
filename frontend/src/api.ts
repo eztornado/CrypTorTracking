@@ -135,6 +135,19 @@ export const api = {
   report: (year: number) => http<Report>(`/api/reports/${year}`),
   reportPdfUrl: (year: number) => `/api/reports/${year}/pdf`,
 
+  reportScoped: (source?: string, year?: number) => {
+    const q = new URLSearchParams();
+    if (source) q.set("source", source);
+    if (year) q.set("year", String(year));
+    return http<Report>(`/api/reports/scoped?${q.toString()}`);
+  },
+  reportScopedPdfUrl: (source?: string, year?: number) => {
+    const q = new URLSearchParams();
+    if (source) q.set("source", source);
+    if (year) q.set("year", String(year));
+    return `/api/reports/scoped/pdf?${q.toString()}`;
+  },
+
   resolvePrices: () =>
     http<{ resolved: number; failed: number; failures: string[] }>("/api/prices/resolve", {
       method: "POST",
