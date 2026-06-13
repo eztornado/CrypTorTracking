@@ -12,9 +12,14 @@ from ..models import Asset, Chain
 
 # DefiLlama chain slugs for the networks we support.
 DL_CHAIN = {
+    Chain.ETHEREUM: "ethereum",
     Chain.BSC: "bsc",
     Chain.BASE: "base",
     Chain.LINEA: "linea",
+    Chain.ARBITRUM: "arbitrum",
+    Chain.POLYGON: "polygon",
+    Chain.OPTIMISM: "optimism",
+    Chain.AVAX: "avax",
     Chain.SOLANA: "solana",
     Chain.SUI: "sui",
     Chain.HEDERA: "hedera",

@@ -53,10 +53,17 @@ def utcnow() -> datetime:
 # Enumerations
 # --------------------------------------------------------------------------- #
 class Chain(str, enum.Enum):
+    # EVM family
+    ETHEREUM = "ethereum"
     BSC = "bsc"
     BASE = "base"
     LINEA = "linea"
+    ARBITRUM = "arbitrum"
+    POLYGON = "polygon"
+    OPTIMISM = "optimism"
+    AVAX = "avax"
     HYPE = "hype"          # HyperEVM
+    # Non-EVM
     SOLANA = "solana"
     SUI = "sui"
     HEDERA = "hedera"

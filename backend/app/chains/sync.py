@@ -67,10 +67,15 @@ def _run_job(wallet_id: int) -> None:
                     session.commit()
                 wallet.sync_status = "done"
                 wallet.last_synced_at = datetime.now().astimezone()
-                wallet.sync_detail = (
+                detail = (
                     f"{totals.new_transactions} tx nuevas · "
                     f"{totals.needs_price} sin precio"
                 )
+                # Surface per-chain access problems (e.g. BSC needs a paid key).
+                conn_warnings = getattr(connector, "warnings", [])
+                if conn_warnings:
+                    detail += " · avisos: " + " | ".join(conn_warnings[:4])
+                wallet.sync_detail = detail
             except Exception as exc:  # surface the failure on the wallet row
                 wallet.sync_status = "error"
                 wallet.sync_detail = str(exc)[:300]

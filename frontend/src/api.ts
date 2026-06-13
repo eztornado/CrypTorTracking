@@ -1,6 +1,8 @@
 // Typed client for the CrypTorTracking backend.
 
-export type Chain = "bsc" | "base" | "linea" | "hype" | "solana" | "sui" | "hedera" | "binance" | "manual";
+export type Chain =
+  | "ethereum" | "bsc" | "base" | "linea" | "arbitrum" | "polygon" | "optimism" | "avax"
+  | "hype" | "solana" | "sui" | "hedera" | "binance" | "manual";
 
 export interface Wallet {
   id: number;

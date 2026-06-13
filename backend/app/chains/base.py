@@ -53,6 +53,7 @@ class RawTransfer:
     token_id: Optional[str] = None
     is_fee: bool = False          # native gas paid by the wallet
     income_hint: Optional[TxType] = None  # connector may pre-classify (staking…)
+    chain: Optional[Chain] = None  # actual chain (for multi-chain EVM scans)
 
 
 @dataclass
@@ -127,12 +128,15 @@ def store_transfers(
     ``result`` to accumulate totals across batches.
     """
     result = result or SyncResult()
-    groups: dict[str, list[RawTransfer]] = {}
+    # Group by (chain, tx hash): the same hash can exist on two EVM chains, and
+    # each leg of a tx must stay together.
+    groups: dict[tuple, list[RawTransfer]] = {}
     for t in transfers:
-        groups.setdefault(t.tx_hash, []).append(t)
+        eff_chain = t.chain or wallet.chain
+        groups.setdefault((eff_chain, t.tx_hash), []).append(t)
 
-    for tx_hash, group in groups.items():
-        external_id = f"{wallet.chain.value}:{tx_hash}"
+    for (eff_chain, tx_hash), group in groups.items():
+        external_id = f"{eff_chain.value}:{tx_hash}"
         exists = session.exec(
             select(Transaction).where(Transaction.external_id == external_id)
         ).first()
@@ -144,14 +148,14 @@ def store_transfers(
         ttype = _classify(group)
         tx = Transaction(
             datetime_utc=when, type=ttype, wallet_id=wallet.id,
-            source=wallet.chain.value, tx_hash=tx_hash, external_id=external_id,
+            source=eff_chain.value, tx_hash=tx_hash, external_id=external_id,
         )
         session.add(tx)
         session.flush()
 
         for t in group:
             asset = get_or_create_asset(
-                session, t.symbol, chain=wallet.chain,
+                session, t.symbol, chain=eff_chain,
                 contract_address=t.contract, decimals=t.decimals,
             )
             direction = Direction.FEE if t.is_fee else t.direction

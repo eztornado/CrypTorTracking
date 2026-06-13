@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, Chain } from "../api";
 import { dateTime, truncate } from "../lib";
 
-const CHAINS: Chain[] = ["bsc", "base", "linea", "hype", "solana", "sui", "hedera"];
+const CHAINS: Chain[] = ["linea", "base", "bsc", "arbitrum", "polygon", "avax", "hype", "solana", "sui"];
 
 export default function Wallets() {
   const qc = useQueryClient();
@@ -64,6 +64,10 @@ export default function Wallets() {
             Añadir
           </button>
         </div>
+        <p className="muted" style={{ margin: "10px 2px 0", fontSize: 12 }}>
+          Las wallets EVM escanean <strong>todas</strong> las redes EVM (Linea, Base, Arbitrum,
+          Polygon, AVAX…) automáticamente al sincronizar. BSC requiere un plan de pago de Etherscan.
+        </p>
       </div>
 
       <div className="card" style={{ padding: 0 }}>

@@ -5,16 +5,23 @@ from typing import Optional
 
 from ..models import Chain
 from .base import ChainConnector
-from .evm import EvmConnector
+from .evm import EvmConnector, MultiEvmConnector, evm_provider
 from .solana import SolanaConnector
 from .sui import SuiConnector
 
-EVM_CHAINS = {Chain.BSC, Chain.BASE, Chain.LINEA, Chain.HYPE}
+# An EVM address is the same on every EVM chain, so any EVM wallet scans them all.
+EVM_CHAINS = {
+    Chain.ETHEREUM, Chain.BSC, Chain.BASE, Chain.LINEA,
+    Chain.ARBITRUM, Chain.POLYGON, Chain.OPTIMISM, Chain.AVAX,
+}
 
 
 def get_connector(chain: Optional[Chain]) -> Optional[ChainConnector]:
     if chain in EVM_CHAINS:
-        return EvmConnector(chain)
+        return MultiEvmConnector()
+    if chain == Chain.HYPE:
+        provider = evm_provider(Chain.HYPE)
+        return EvmConnector(provider) if provider else None
     if chain == Chain.SUI:
         return SuiConnector()
     if chain == Chain.SOLANA:

@@ -60,7 +60,10 @@ export default function Transactions() {
               <tr key={tx.id}>
                 <td className="muted">{dateTime(tx.datetime_utc)}</td>
                 <td><span className={`pill ${tx.type}`}>{tx.type}</span></td>
-                <td className="muted">{tx.wallet_label ?? tx.source}</td>
+                <td className="muted">
+                  <span className="pill">{tx.source}</span>
+                  {tx.wallet_label && <span style={{ marginLeft: 6 }}>{tx.wallet_label}</span>}
+                </td>
                 <td>
                   {tx.movements.map((m) => (
                     <div key={m.id} className="mono">
