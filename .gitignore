@@ -1,0 +1,27 @@
+# --- Secrets & personal data (NEVER commit) ---
+backend/.env
+backend/data/
+*.db
+*.sqlite3
+# Sample/personal exports kept locally only
+user_operation_detail_*.xlsx
+*.pdf
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/

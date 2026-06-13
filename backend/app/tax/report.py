@@ -1,0 +1,158 @@
+"""Render the tax report to PDF, mirroring CoinTracking's layout."""
+from __future__ import annotations
+
+import io
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+from .service import TaxReport, _eur
+
+INCOME_LABELS_ES = {
+    "airdrops": "Suma de airdrops",
+    "mineria_no_comercial": "Suma de minería (no comercial)",
+    "prestamos": "Suma de préstamos",
+    "dividendos": "Suma de dividendos",
+    "otros_ingresos": "Suma de otros ingresos",
+    "intereses": "Suma de intereses",
+    "recompensas_bonus": "Suma de recompensas/bonus",
+    "masternodes": "Suma de masternodes",
+    "recompensas_liquidez": "Suma de recompensas de liquidez",
+    "recompensas_staking": "Suma de recompensas de staking",
+}
+
+
+def _money(value: float) -> str:
+    return f"{value:,.2f} EUR".replace(",", "·").replace(".", ",").replace("·", ".")
+
+
+def render_report_pdf(report: TaxReport) -> bytes:
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
+        topMargin=18 * mm, bottomMargin=18 * mm,
+        title=f"Informe fiscal {report.year}",
+    )
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle("h1", parent=styles["Heading1"], fontSize=15, spaceAfter=10)
+    h2 = ParagraphStyle("h2", parent=styles["Heading2"], fontSize=12, spaceBefore=10)
+    normal = styles["BodyText"]
+    story = []
+
+    story.append(Paragraph(f"Informe fiscal para el ejercicio {report.year}", h1))
+    story.append(Paragraph(
+        f"Incluye las transacciones del 01.01.{report.year} al 31.12.{report.year}. "
+        "Método de cálculo: FIFO global por activo.", normal))
+    story.append(Spacer(1, 8))
+
+    # --- I. Resumen --------------------------------------------------------- #
+    story.append(Paragraph("I. Resumen", h2))
+
+    story.append(Paragraph("1. Ganancias/pérdidas de capital (operaciones al contado)", normal))
+    cap = [
+        ["Precio de venta", _money(_eur(report.spot.proceeds_eur))],
+        ["Costes de adquisición", _money(_eur(report.spot.cost_eur))],
+        ["Ganancias/pérdidas de capital:", _money(_eur(report.spot.gain_eur))],
+    ]
+    story.append(_kv_table(cap, bold_last=True))
+
+    if report.gifts_sent.proceeds_eur or report.gifts_sent.cost_eur:
+        story.append(Paragraph("1.2. Regalos enviados", normal))
+        story.append(_kv_table([
+            ["Precio de venta", _money(_eur(report.gifts_sent.proceeds_eur))],
+            ["Costes de adquisición", _money(_eur(report.gifts_sent.cost_eur))],
+            ["Ganancias/pérdidas de capital:", _money(_eur(report.gifts_sent.gain_eur))],
+        ], bold_last=True))
+
+    story.append(Spacer(1, 4))
+    story.append(_kv_table([
+        ["Ganancias/pérdidas de capital totales (IRPF, base del ahorro):",
+         _money(_eur(report.capital_gains_total))],
+    ], bold_last=True, box=True))
+
+    # --- 2. Ingresos generales --------------------------------------------- #
+    story.append(Paragraph("2. Ingresos generales", h2))
+    income_rows = [
+        [INCOME_LABELS_ES.get(k, k), _money(v)]
+        for k, v in sorted(report.income_taxable.items())
+    ]
+    income_rows.append(["Suma de ingresos generales:",
+                        _money(_eur(report.income_taxable_total))])
+    story.append(_kv_table(income_rows, bold_last=True))
+
+    if report.income_nontaxable:
+        story.append(Paragraph("3. Ingresos no imponibles", h2))
+        story.append(_kv_table([
+            ["Suma de ingresos no imponibles:", _money(_eur(report.income_nontaxable))],
+        ], bold_last=True))
+
+    # --- II. Transacciones por activo -------------------------------------- #
+    story.append(Spacer(1, 10))
+    story.append(Paragraph("II. Transacciones — Ganancias/pérdidas por activo", h2))
+    for d in report.details:
+        story.append(Spacer(1, 6))
+        story.append(Paragraph(f"Activo: {d.symbol}", normal))
+        data = [["Cantidad", "F. adquisición", "F. venta", "Origen", "Base coste",
+                 "Ingresos", "Beneficio"]]
+        for r in d.rows:
+            data.append([
+                f"{r.quantity:.8f}".rstrip("0").rstrip("."),
+                r.acquired_at.strftime("%d.%m.%Y") if r.acquired_at else "—",
+                r.sold_at.strftime("%d.%m.%Y"),
+                r.buy_source,
+                _money(_eur(r.cost_basis_eur)),
+                _money(_eur(r.proceeds_eur)),
+                _money(_eur(r.gain_eur)),
+            ])
+        data.append(["", "", "", "Suma:", _money(_eur(d.cost_eur)),
+                     _money(_eur(d.proceeds_eur)), _money(_eur(d.gain_eur))])
+        story.append(_detail_table(data))
+
+    if report.warnings:
+        story.append(Spacer(1, 10))
+        for w in report.warnings:
+            story.append(Paragraph(f"⚠ {w}", normal))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def _kv_table(rows, *, bold_last=False, box=False) -> Table:
+    t = Table(rows, colWidths=[120 * mm, 50 * mm])
+    style = [
+        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 1),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+    ]
+    if bold_last:
+        style.append(("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"))
+    if box:
+        style.append(("BOX", (0, 0), (-1, -1), 0.5, colors.grey))
+        style.append(("BACKGROUND", (0, 0), (-1, -1), colors.whitesmoke))
+    t.setStyle(TableStyle(style))
+    return t
+
+
+def _detail_table(data) -> Table:
+    t = Table(data, repeatRows=1)
+    t.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 7),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("ALIGN", (4, 0), (-1, -1), "RIGHT"),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
+        ("LINEABOVE", (0, -1), (-1, -1), 0.5, colors.grey),
+        ("TOPPADDING", (0, 0), (-1, -1), 1),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+    ]))
+    return t

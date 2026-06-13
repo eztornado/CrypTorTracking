@@ -1,0 +1,90 @@
+"""Resolve EUR valuations for movements, caching prices in SQLite."""
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from typing import Optional
+
+import httpx
+from sqlmodel import Session, select
+
+from ..config import settings
+from ..models import Asset, Movement, PriceCache, PriceOverride, Transaction
+from .providers import (
+    defillama_coin_id,
+    fetch_defillama_usd,
+    fetch_usd_to_eur,
+)
+
+
+def _cached(session: Session, cache_key: str, day: date) -> Optional[PriceCache]:
+    return session.exec(
+        select(PriceCache).where(PriceCache.cache_key == cache_key, PriceCache.day == day)
+    ).first()
+
+
+def resolve_price_eur(
+    session: Session, asset: Asset, day: date, client: httpx.Client
+) -> tuple[Optional[Decimal], str]:
+    """Return (price_eur, source). Tries manual override, cache, then DefiLlama."""
+    if asset.is_fiat:
+        return (Decimal("1") if asset.symbol.upper() == "EUR" else None, "fiat")
+
+    # 1) manual override for this asset+day
+    override = session.exec(
+        select(PriceOverride).where(
+            PriceOverride.asset_id == asset.id, PriceOverride.day == day
+        )
+    ).first()
+    if override:
+        return override.price_eur, "manual"
+
+    coin_id = defillama_coin_id(asset)
+    if not coin_id:
+        return None, "no-id"
+
+    cache_key = f"dl:{coin_id}"
+    cached = _cached(session, cache_key, day)
+    if cached and cached.price_eur is not None:
+        return cached.price_eur, cached.source
+
+    usd = fetch_defillama_usd(coin_id, day, client)
+    if usd is None:
+        return None, "not-found"
+    fx = fetch_usd_to_eur(day, client)
+    if fx is None:
+        return None, "fx-missing"
+    eur = usd * fx
+
+    pc = cached or PriceCache(cache_key=cache_key, day=day)
+    pc.price_usd, pc.price_eur, pc.source = usd, eur, "defillama"
+    session.add(pc)
+    return eur, "defillama"
+
+
+def value_missing_movements(session: Session, limit: int = 1000) -> dict:
+    """Fill value_eur for movements flagged needs_price. Returns a summary."""
+    movements = session.exec(
+        select(Movement).where(Movement.needs_price == True).limit(limit)  # noqa: E712
+    ).all()
+    resolved = failed = 0
+    failures: list[str] = []
+    with httpx.Client(timeout=settings.http_timeout_seconds) as client:
+        for mv in movements:
+            asset = session.get(Asset, mv.asset_id)
+            tx = session.get(Transaction, mv.transaction_id)
+            day = tx.datetime_utc.date()
+            price, source = resolve_price_eur(session, asset, day, client)
+            if price is None:
+                failed += 1
+                if len(failures) < 25:
+                    failures.append(f"{asset.symbol} @ {day} ({source})")
+                continue
+            mv.price_eur = price
+            mv.value_eur = (price * mv.amount).quantize(Decimal("0.0000000001"))
+            mv.price_source = source
+            mv.needs_price = False
+            session.add(mv)
+            resolved += 1
+        session.commit()
+    return {"resolved": resolved, "failed": failed, "failures": failures}
