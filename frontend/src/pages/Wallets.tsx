@@ -7,7 +7,13 @@ const CHAINS: Chain[] = ["bsc", "base", "linea", "hype", "solana", "sui", "heder
 
 export default function Wallets() {
   const qc = useQueryClient();
-  const wallets = useQuery({ queryKey: ["wallets"], queryFn: api.listWallets });
+  const wallets = useQuery({
+    queryKey: ["wallets"],
+    queryFn: api.listWallets,
+    // Poll while any wallet is mid-sync so progress updates live.
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some((w) => w.sync_status === "running") ? 2000 : false,
+  });
   const [label, setLabel] = useState("");
   const [address, setAddress] = useState("");
   const [chain, setChain] = useState<Chain>("linea");
@@ -30,9 +36,9 @@ export default function Wallets() {
 
   const sync = useMutation({
     mutationFn: (id: number) => api.syncWallet(id),
-    onSuccess: (r) => {
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["wallets"] });
-      flash(`Sincronizada: ${r.new_transactions} nuevas, ${r.skipped_existing} ya existentes.`);
+      flash("Sincronización iniciada en segundo plano. El progreso se actualiza solo.");
     },
     onError: (e: Error) => flash(e.message, true),
   });
@@ -75,10 +81,24 @@ export default function Wallets() {
                 <td><span className="pill">{w.chain?.toUpperCase()}</span></td>
                 <td className="mono">{truncate(w.address)}</td>
                 <td className="num">{w.tx_count.toLocaleString("es-ES")}</td>
-                <td className="muted">{w.last_synced_at ? dateTime(w.last_synced_at) : "nunca"}</td>
+                <td className="muted">
+                  {w.sync_status === "running" ? (
+                    <span style={{ color: "var(--accent)" }}>⟳ {w.sync_detail ?? "sincronizando…"}</span>
+                  ) : w.sync_status === "error" ? (
+                    <span className="neg" title={w.sync_detail ?? ""}>✕ error</span>
+                  ) : w.last_synced_at ? (
+                    dateTime(w.last_synced_at)
+                  ) : (
+                    "nunca"
+                  )}
+                </td>
                 <td className="row end">
-                  <button className="btn sm secondary" disabled={sync.isPending} onClick={() => sync.mutate(w.id)}>
-                    {sync.isPending && sync.variables === w.id ? "Sincronizando…" : "Sincronizar"}
+                  <button
+                    className="btn sm secondary"
+                    disabled={w.sync_status === "running"}
+                    onClick={() => sync.mutate(w.id)}
+                  >
+                    {w.sync_status === "running" ? "Sincronizando…" : "Sincronizar"}
                   </button>
                   <button className="btn sm danger" onClick={() => del.mutate(w.id)}>Eliminar</button>
                 </td>

@@ -10,6 +10,8 @@ export interface Wallet {
   kind: string;
   last_synced_at: string | null;
   tx_count: number;
+  sync_status: "idle" | "running" | "done" | "error";
+  sync_detail: string | null;
 }
 
 export interface Movement {

@@ -76,20 +76,29 @@ class SolanaConnector(ChainConnector):
         resp.raise_for_status()
         return resp.json()
 
-    def fetch_transfers(self, address: str) -> list[RawTransfer]:
-        out: list[RawTransfer] = []
+    def iter_transfer_batches(self, address: str):
+        """Stream one Helius page (≤100 txs) at a time. Each tx object holds all
+        its transfers, so per-page grouping stays correct."""
         with httpx.Client(timeout=settings.http_timeout_seconds) as client:
             self._load_token_list(client)
             before: Optional[str] = None
             while True:
-                batch = self._get(client, address, before)
-                if not batch:
+                page = self._get(client, address, before)
+                if not page:
                     break
-                for tx in batch:
-                    self._parse_tx(tx, address, out)
-                before = batch[-1].get("signature")
-                if len(batch) < 100:
+                transfers: list[RawTransfer] = []
+                for tx in page:
+                    self._parse_tx(tx, address, transfers)
+                if transfers:
+                    yield transfers
+                before = page[-1].get("signature")
+                if len(page) < 100:
                     break
+
+    def fetch_transfers(self, address: str) -> list[RawTransfer]:
+        out: list[RawTransfer] = []
+        for batch in self.iter_transfer_batches(address):
+            out.extend(batch)
         return out
 
     def _parse_tx(self, tx: dict, address: str, out: list[RawTransfer]) -> None:

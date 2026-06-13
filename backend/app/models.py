@@ -122,6 +122,9 @@ class Wallet(SQLModel, table=True):
     last_synced_at: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime(timezone=True))
     )
+    # Background sync state: idle | running | done | error
+    sync_status: str = Field(default="idle")
+    sync_detail: Optional[str] = None
     created_at: datetime = Field(
         default_factory=utcnow, sa_column=Column(DateTime(timezone=True))
     )

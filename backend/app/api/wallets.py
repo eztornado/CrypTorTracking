@@ -29,6 +29,8 @@ class WalletOut(BaseModel):
     kind: WalletKind
     last_synced_at: Optional[datetime]
     tx_count: int
+    sync_status: str = "idle"
+    sync_detail: Optional[str] = None
 
 
 @router.get("", response_model=list[WalletOut])
@@ -45,6 +47,7 @@ def list_wallets(session: Session = Depends(get_session)) -> list[WalletOut]:
         WalletOut(
             id=w.id, label=w.label, address=w.address, chain=w.chain, kind=w.kind,
             last_synced_at=w.last_synced_at, tx_count=counts.get(w.id, 0),
+            sync_status=w.sync_status or "idle", sync_detail=w.sync_detail,
         )
         for w in wallets
     ]
@@ -70,24 +73,17 @@ def create_wallet(body: WalletCreate, session: Session = Depends(get_session)) -
 
 @router.post("/{wallet_id}/sync")
 def sync_wallet_endpoint(wallet_id: int, session: Session = Depends(get_session)) -> dict:
-    """Pull on-chain transfers for the wallet and normalise them into ledger rows."""
-    from ..chains.sync import sync_wallet
+    """Launch a background sync; returns immediately. Poll wallets for progress."""
+    from ..chains.sync import start_sync
 
     w = session.get(Wallet, wallet_id)
     if not w:
         raise HTTPException(404, "Wallet no encontrada.")
     try:
-        result = sync_wallet(session, w)
+        start_sync(wallet_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {
-        "wallet_id": wallet_id,
-        "new_transactions": result.new_transactions,
-        "new_movements": result.new_movements,
-        "skipped_existing": result.skipped_existing,
-        "needs_price": result.needs_price,
-        "warnings": result.warnings,
-    }
+    return {"wallet_id": wallet_id, "status": "running", "started": True}
 
 
 @router.delete("/{wallet_id}")

@@ -21,6 +21,25 @@ def init_db() -> None:
     from . import models  # noqa: F401
 
     SQLModel.metadata.create_all(engine)
+    _migrate()
+
+
+# Lightweight additive migrations for SQLite (create_all won't add columns to an
+# existing table). Each entry: (table, column, column DDL).
+_ADD_COLUMNS = [
+    ("wallets", "sync_status", "VARCHAR DEFAULT 'idle'"),
+    ("wallets", "sync_detail", "VARCHAR"),
+]
+
+
+def _migrate() -> None:
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        for table, column, ddl in _ADD_COLUMNS:
+            cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
+            if column not in cols:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
 
 
 def get_session() -> Iterator[Session]:

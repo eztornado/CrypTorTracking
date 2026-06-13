@@ -72,6 +72,17 @@ class ChainConnector(abc.ABC):
         """Return every value transfer touching ``address`` on this chain."""
         raise NotImplementedError
 
+    def iter_transfer_batches(self, address: str):
+        """Yield transfers in batches for incremental, streamed syncing.
+
+        Default: a single batch with everything. Connectors over slow/paginated
+        APIs (Sui, Solana) override this to yield one page at a time so a huge
+        history commits progressively instead of blocking. Each batch MUST hold
+        complete transactions (all legs of a tx in the same batch) so grouping by
+        hash stays correct.
+        """
+        yield self.fetch_transfers(address)
+
 
 def _classify(group: list[RawTransfer]) -> TxType:
     non_fee = [t for t in group if not t.is_fee]
@@ -96,8 +107,26 @@ def normalise_and_store(
     wallet: Wallet,
     transfers: list[RawTransfer],
 ) -> SyncResult:
-    """Group transfers by tx hash and persist canonical Transactions."""
-    result = SyncResult()
+    """Group transfers by tx hash, persist, and stamp last_synced_at (one-shot)."""
+    result = store_transfers(session, wallet, transfers)
+    wallet.last_synced_at = datetime.now().astimezone()
+    session.add(wallet)
+    session.commit()
+    return result
+
+
+def store_transfers(
+    session: Session,
+    wallet: Wallet,
+    transfers: list[RawTransfer],
+    result: SyncResult | None = None,
+) -> SyncResult:
+    """Group one batch of transfers by tx hash and persist canonical rows.
+
+    Commits at the end of the batch so progress is durable. Pass a shared
+    ``result`` to accumulate totals across batches.
+    """
+    result = result or SyncResult()
     groups: dict[str, list[RawTransfer]] = {}
     for t in transfers:
         groups.setdefault(t.tx_hash, []).append(t)
@@ -137,7 +166,5 @@ def normalise_and_store(
                 result.needs_price += 1
         result.new_transactions += 1
 
-    wallet.last_synced_at = datetime.now().astimezone()
-    session.add(wallet)
     session.commit()
     return result
