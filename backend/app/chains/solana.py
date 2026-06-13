@@ -59,6 +59,20 @@ class SolanaConnector(ChainConnector):
         if before:
             params["before"] = before
         resp = client.get(f"{HELIUS_BASE}/addresses/{address}/transactions", params=params)
+        if resp.status_code == 400:
+            # Helius rejects malformed pubkeys (e.g. a lowercased base58 address).
+            detail = ""
+            try:
+                detail = resp.json().get("error", "")
+            except ValueError:
+                detail = resp.text[:120]
+            raise ValueError(
+                f"Helius rechazó la dirección Solana ({detail}). Las direcciones "
+                "Solana distinguen mayúsculas/minúsculas: reintrodúcela con el "
+                "formato exacto (base58), no en minúsculas."
+            )
+        if resp.status_code == 401:
+            raise ValueError("HELIUS_API_KEY inválida o sin permisos.")
         resp.raise_for_status()
         return resp.json()
 
