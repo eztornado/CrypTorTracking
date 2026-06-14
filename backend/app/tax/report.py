@@ -35,7 +35,8 @@ def _money(value: float) -> str:
     return f"{value:,.2f} EUR".replace(",", "·").replace(".", ",").replace("·", ".")
 
 
-def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None) -> bytes:
+def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
+                      lineage: dict | None = None) -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
@@ -141,30 +142,30 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None) -> 
         for w in report.warnings:
             story.append(Paragraph(f"⚠ {w}", normal))
 
+    if lineage is not None:
+        story.append(Spacer(1, 12))
+        story.extend(_lineage_flowables(
+            lineage, styles, "IV. Lineaje de permutas — origen de los fondos"))
+
     doc.build(story)
     return buf.getvalue()
 
 
-def render_lineage_pdf(lineage: dict) -> bytes:
-    """Chronological provenance: every permuta feeding the Binance-sold assets."""
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
-                            topMargin=16 * mm, bottomMargin=16 * mm,
-                            title="Lineaje de permutas")
-    styles = getSampleStyleSheet()
-    h1 = ParagraphStyle("h1", parent=styles["Heading1"], fontSize=14, spaceAfter=8)
-    story = [
-        Paragraph("Lineaje FIFO de permutas — justificación de ingresos Binance", h1),
+def _lineage_flowables(lineage: dict, styles, heading: str) -> list:
+    """Flowables for the permuta-provenance section (chronological: origin first)."""
+    h2 = ParagraphStyle("lh", parent=styles["Heading2"], fontSize=12, spaceBefore=10)
+    out = [
+        Paragraph(heading, h2),
         Paragraph(
             f"{lineage['num_permutas']} permutas relacionadas, en orden cronológico "
-            "(origen en stablecoin/depósito → conversión final en Binance). Trazado "
-            "por FIFO desde las ventas liquidadas en Binance hacia atrás.",
+            "(origen en depósito/fiat → conversión final). Trazado por FIFO desde las "
+            "ventas liquidadas hacia atrás, a través de stablecoins hasta el origen real.",
             styles["BodyText"]),
-        Spacer(1, 8),
+        Spacer(1, 6),
     ]
 
     def _legs(legs):
-        return "\n".join(
+        return "<br/>".join(
             f"{l['cantidad']:.4f}".rstrip("0").rstrip(".") + f" {l['activo']}"
             + (f" ({l['valor_eur']:.2f}€)" if l.get("valor_eur") is not None else " (s/p)")
             for l in legs
@@ -174,8 +175,8 @@ def render_lineage_pdf(lineage: dict) -> bytes:
     for p in lineage["permutas"]:
         data.append([
             p["fecha"][:10], p["origen"], (p["wallet"] or ""),
-            Paragraph(_legs(p["salidas"]).replace("\n", "<br/>"), styles["BodyText"]),
-            Paragraph(_legs(p["entradas"]).replace("\n", "<br/>"), styles["BodyText"]),
+            Paragraph(_legs(p["salidas"]), styles["BodyText"]),
+            Paragraph(_legs(p["entradas"]), styles["BodyText"]),
         ])
     t = Table(data, repeatRows=1, colWidths=[20 * mm, 16 * mm, 24 * mm, 60 * mm, 60 * mm])
     t.setStyle(TableStyle([
@@ -187,8 +188,18 @@ def render_lineage_pdf(lineage: dict) -> bytes:
         ("TOPPADDING", (0, 0), (-1, -1), 2),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
     ]))
-    story.append(t)
-    doc.build(story)
+    out.append(t)
+    return out
+
+
+def render_lineage_pdf(lineage: dict) -> bytes:
+    """Standalone chronological provenance PDF."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
+                            topMargin=16 * mm, bottomMargin=16 * mm,
+                            title="Lineaje de permutas")
+    styles = getSampleStyleSheet()
+    doc.build(_lineage_flowables(lineage, styles, "Lineaje FIFO de permutas — origen de los fondos"))
     return buf.getvalue()
 
 

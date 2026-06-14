@@ -117,8 +117,8 @@ function WalletReport() {
           <YearSelect year={year} onChange={setYear} />
           {wid != null && (
             <div className="row" style={{ marginLeft: "auto" }}>
-              <a className="btn" href={api.reportByWalletPdfUrl(wid, year)} target="_blank" rel="noreferrer">PDF fiscal</a>
-              <a className="btn secondary" href={api.reportByWalletLineagePdfUrl(wid, year)} target="_blank" rel="noreferrer">PDF lineaje permutas</a>
+              <a className="btn" href={api.reportByWalletPdfUrl(wid, year)} target="_blank" rel="noreferrer">PDF completo (fiscal + lineaje)</a>
+              <a className="btn secondary" href={api.reportByWalletLineagePdfUrl(wid, year)} target="_blank" rel="noreferrer">Solo lineaje</a>
             </div>
           )}
         </div>

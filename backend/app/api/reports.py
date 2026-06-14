@@ -36,10 +36,14 @@ def report_by_wallet(
 
 @router.get("/by-wallet/{wallet_id}/pdf")
 def report_by_wallet_pdf(
-    wallet_id: int, year: Optional[int] = None, session: Session = Depends(get_session),
+    wallet_id: int, year: Optional[int] = None, lineage: bool = True,
+    session: Session = Depends(get_session),
 ) -> Response:
+    """Per-wallet fiscal report; includes the full permuta provenance by default."""
     report = build_traced_report(session, wallet_id, year)
-    return _pdf(render_report_pdf(report), f"informe_wallet_{wallet_id}_{year or 'todos'}.pdf")
+    lin = build_lineage(session, wallet_id, year) if lineage else None
+    pdf = render_report_pdf(report, lineage=lin)
+    return _pdf(pdf, f"informe_wallet_{wallet_id}_{year or 'todos'}.pdf")
 
 
 @router.get("/by-wallet/{wallet_id}/lineage")
