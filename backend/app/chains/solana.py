@@ -23,6 +23,10 @@ HELIUS_BASE = "https://api.helius.xyz/v0"
 JUPITER_TOKENS = "https://token.jup.ag/all"
 SOL_DECIMALS = 9
 LAMPORTS = Decimal(10) ** SOL_DECIMALS
+# Wrapped SOL: economically identical to native SOL. Helius reports BOTH the WSOL
+# token transfer and the native SOL transfer for the same wrap/unwrap, which would
+# double-count SOL. We skip WSOL and rely on the native SOL legs.
+WSOL_MINT = "So11111111111111111111111111111111111111112"
 
 
 class SolanaConnector(ChainConnector):
@@ -104,6 +108,7 @@ class SolanaConnector(ChainConnector):
     def _parse_tx(self, tx: dict, address: str, out: list[RawTransfer]) -> None:
         sig = tx.get("signature")
         when = datetime.fromtimestamp(int(tx.get("timestamp", 0)), tz=timezone.utc)
+        legs: list[RawTransfer] = []
 
         for tt in tx.get("tokenTransfers", []):
             mint = tt.get("mint")
@@ -116,10 +121,17 @@ class SolanaConnector(ChainConnector):
                 direction = Direction.OUT
             else:
                 continue
-            out.append(RawTransfer(
-                tx_hash=sig, when=when, symbol=self._symbol_for(mint),
-                amount=abs(amount), contract=mint, direction=direction,
-            ))
+            # Wrapped SOL is economically native SOL: emit as SOL (no contract) so
+            # it pools with native, and gets deduped against the native leg below.
+            if mint == WSOL_MINT:
+                legs.append(RawTransfer(tx_hash=sig, when=when, symbol="SOL",
+                                        amount=abs(amount), direction=direction,
+                                        decimals=SOL_DECIMALS))
+            else:
+                legs.append(RawTransfer(
+                    tx_hash=sig, when=when, symbol=self._symbol_for(mint),
+                    amount=abs(amount), contract=mint, direction=direction,
+                ))
 
         for nt in tx.get("nativeTransfers", []):
             lam = Decimal(str(nt.get("amount", 0) or 0))
@@ -132,10 +144,20 @@ class SolanaConnector(ChainConnector):
                 direction = Direction.OUT
             else:
                 continue
-            out.append(RawTransfer(
-                tx_hash=sig, when=when, symbol="SOL", amount=abs(amount),
-                direction=direction, decimals=SOL_DECIMALS,
-            ))
+            legs.append(RawTransfer(tx_hash=sig, when=when, symbol="SOL",
+                                    amount=abs(amount), direction=direction,
+                                    decimals=SOL_DECIMALS))
+
+        # Drop duplicate SOL legs (Helius reports both the WSOL token transfer and
+        # the native SOL transfer for the same wrap/unwrap -> would double-count).
+        seen_sol: set = set()
+        for t in legs:
+            if t.symbol == "SOL":
+                k = (t.direction, format(t.amount, "f"))
+                if k in seen_sol:
+                    continue
+                seen_sol.add(k)
+            out.append(t)
 
         # Network fee paid by this wallet.
         fee = Decimal(str(tx.get("fee", 0) or 0)) / LAMPORTS
