@@ -192,8 +192,10 @@ def load_events(session: Session) -> list[LedgerEvent]:
     return events
 
 
-# Internal-transfer matching tolerances.
-_XFER_WINDOW_S = 72 * 3600        # a receive may land up to 72h after the send
+# Internal-transfer matching tolerances. Bridges and CEX withdrawals can take
+# days, so the window is generous; amounts may shrink by a fee.
+_XFER_WINDOW_S = 7 * 24 * 3600    # receive may land up to 7 days after the send
+_XFER_SKEW_S = 3600               # tolerate ≤1h of receive-before-send (cross-chain clocks)
 _XFER_MAX_LOSS = Decimal("0.05")  # ≤5% shrink (bridge/withdrawal fee) still matches
 
 
@@ -231,7 +233,7 @@ def match_internal_transfers(events: list[LedgerEvent]) -> int:
             if id(s) in used or s.wallet_id == r.wallet_id or s.amount <= 0:
                 continue
             dt = (r.when - s.when).total_seconds()
-            if dt < -300 or dt > _XFER_WINDOW_S:      # send precedes receive
+            if dt < -_XFER_SKEW_S or dt > _XFER_WINDOW_S:   # send precedes receive
                 continue
             shrink = (s.amount - r.amount) / s.amount
             if shrink < Decimal("-0.001") or shrink > _XFER_MAX_LOSS:
