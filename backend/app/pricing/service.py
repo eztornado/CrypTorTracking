@@ -11,7 +11,9 @@ from sqlmodel import Session, select
 from ..config import settings
 from ..models import Asset, Movement, PriceCache, PriceOverride, Transaction
 from .providers import (
+    coingecko_id_for,
     defillama_coin_id,
+    fetch_coingecko_history_eur,
     fetch_defillama_usd,
     fetch_geckoterminal_usd,
     fetch_usd_to_eur,
@@ -61,7 +63,17 @@ def resolve_price_eur(
     if cached and cached.price_eur is not None:
         return cached.price_eur, cached.source
 
-    # --- try DefiLlama, then GeckoTerminal ---
+    # 1) CoinGecko Pro: EUR directly, any historical date, for listed coins.
+    cg_id = coingecko_id_for(asset, client)
+    if cg_id:
+        eur = fetch_coingecko_history_eur(cg_id, day, client)
+        if eur is not None:
+            pc = cached or PriceCache(cache_key=cache_key, day=day)
+            pc.price_eur, pc.source = eur, "coingecko"
+            session.add(pc)
+            return eur, "coingecko"
+
+    # 2) DefiLlama, 3) GeckoTerminal onchain (USD -> EUR via ECB FX).
     usd: Optional[Decimal] = None
     source = "not-found"
     coin_id = defillama_coin_id(asset)

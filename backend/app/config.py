@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # Pricing providers (no API key required for the free tiers we use)
     defillama_base: str = "https://coins.llama.fi"
     geckoterminal_base: str = "https://api.geckoterminal.com/api/v2"
+    # CoinGecko Pro: coins/{id}/history gives EUR at ANY date for listed coins.
+    coingecko_api_key: str = ""
+    coingecko_pro_base: str = "https://pro-api.coingecko.com/api/v3"
     # Historical USD->EUR FX from the Frankfurter ECB proxy (free, no key).
     fx_base: str = "https://api.frankfurter.dev/v1"
     price_max_concurrency: int = 5

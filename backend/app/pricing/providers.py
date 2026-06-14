@@ -142,6 +142,53 @@ def fetch_geckoterminal_usd(
     return None, symbol
 
 
+# --- CoinGecko Pro (coins/{id}/history -> EUR at any historical date) -------- #
+_CG_ID_CACHE: dict[str, Optional[str]] = {}
+
+
+def _cg_headers() -> dict:
+    return {"accept": "application/json", "x-cg-pro-api-key": settings.coingecko_api_key}
+
+
+def coingecko_id_for(asset: Asset, client: httpx.Client) -> Optional[str]:
+    """Resolve a CoinGecko coin id for an asset (cached). Uses the known-symbol
+    map, the asset's stored id, else GeckoTerminal's token->coingecko_coin_id."""
+    if asset.coingecko_id:
+        return asset.coingecko_id
+    cg = SYMBOL_TO_CG.get(asset.symbol.upper())
+    if cg:
+        return cg
+    if not asset.contract_address or asset.chain not in GT_NETWORK:
+        return None
+    key = f"{GT_NETWORK[asset.chain]}:{asset.contract_address}"
+    if key in _CG_ID_CACHE:
+        return _CG_ID_CACHE[key]
+    info = _gt_get(client, f"/networks/{GT_NETWORK[asset.chain]}/tokens/{asset.contract_address}")
+    cid = None
+    if info:
+        cid = info.get("data", {}).get("attributes", {}).get("coingecko_coin_id")
+    _CG_ID_CACHE[key] = cid
+    return cid
+
+
+def fetch_coingecko_history_eur(
+    coin_id: str, day: date, client: httpx.Client
+) -> Optional[Decimal]:
+    """EUR price of a listed coin on a given day (works at any historical date)."""
+    if not settings.coingecko_api_key:
+        return None
+    url = f"{settings.coingecko_pro_base}/coins/{coin_id}/history"
+    params = {"date": day.strftime("%d-%m-%Y"), "localization": "false"}
+    try:
+        r = client.get(url, params=params, headers=_cg_headers())
+        if r.status_code != 200:
+            return None
+        eur = r.json().get("market_data", {}).get("current_price", {}).get("eur")
+        return Decimal(str(eur)) if eur is not None else None
+    except (httpx.HTTPError, ValueError, KeyError):
+        return None
+
+
 _FX_CACHE: dict[date, Decimal] = {}
 
 
