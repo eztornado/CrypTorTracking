@@ -54,6 +54,7 @@ def get_or_create_asset(
     decimals: Optional[int] = None,
     name: Optional[str] = None,
     coingecko_id: Optional[str] = None,
+    is_nft: bool = False,
 ) -> Asset:
     sym = normalize_symbol(symbol)
     contract = normalize_contract(contract_address, chain)
@@ -76,6 +77,8 @@ def get_or_create_asset(
             asset.name, changed = name, True
         if coingecko_id and not asset.coingecko_id:
             asset.coingecko_id, changed = coingecko_id, True
+        if is_nft and not asset.is_nft:
+            asset.is_nft, changed = True, True
         if changed:
             session.add(asset)
         return asset
@@ -88,6 +91,7 @@ def get_or_create_asset(
         decimals=decimals,
         coingecko_id=coingecko_id,
         is_fiat=is_fiat,
+        is_nft=is_nft,
         fifo_key=default_fifo_key(sym, chain, contract),
     )
     session.add(asset)

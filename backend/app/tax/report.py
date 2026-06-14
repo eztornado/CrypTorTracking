@@ -137,6 +137,47 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
             ])
         story.append(_detail_table(bdata))
 
+    # --- Guía para la declaración de la renta --------------------------------- #
+    from .service import declaration_guide
+    guide = declaration_guide(report)
+    gp = guide["ganancias_patrimoniales"]
+    story.append(Spacer(1, 12))
+    story.append(Paragraph("Guía para la declaración de la renta (IRPF)", h2))
+    story.append(_kv_table([
+        ["Ganancias/pérdidas al contado", _money(gp["al_contado"])],
+        ["Ganancias/pérdidas en regalos enviados", _money(gp["regalos_enviados"])],
+        ["Ganancias/pérdidas en NFTs", _money(gp["nfts"])],
+        ["Ganancias/pérdidas en márgenes/derivados/futuros", _money(gp["margenes_derivados_futuros"])],
+        ["TOTAL a integrar en la base imponible del ahorro", _money(gp["total_base_ahorro"])],
+    ], bold_last=True, box=True))
+
+    story.append(Spacer(1, 6))
+    story.append(Paragraph("Resumen agrupado por activo (para volcar en la declaración)", normal))
+    gdata = [["Activo", "Cant.", "1ª compra", "Últ. venta", "P.m. compra",
+              "P.m. venta", "Coste", "Ingresos", "Resultado"]]
+    for a in guide["resumen_por_activo"]:
+        gdata.append([
+            a["activo"], f'{a["cantidad"]:.4f}'.rstrip("0").rstrip("."),
+            a["primera_compra"] or "—", a["ultima_venta"] or "—",
+            _money(a["precio_medio_compra_eur"]), _money(a["precio_medio_venta_eur"]),
+            _money(a["coste_total_eur"]), _money(a["ingresos_total_eur"]),
+            _money(a["resultado_eur"]),
+        ])
+    gt = Table(gdata, repeatRows=1)
+    gt.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 7),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("ALIGN", (4, 0), (-1, -1), "RIGHT"),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.whitesmoke]),
+        ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+    ]))
+    story.append(gt)
+    cuadre = "✓ cuadrado con el total" if guide["cuadre_ok"] else "⚠ revisar cuadre"
+    story.append(Paragraph(f"<i>La suma de resultados por activo {cuadre}.</i>", normal))
+    story.append(Spacer(1, 4))
+    story.append(Paragraph(guide["casillas_ayuda"], normal))
+
     if report.warnings:
         story.append(Spacer(1, 10))
         for w in report.warnings:

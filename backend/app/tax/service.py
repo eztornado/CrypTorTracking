@@ -75,6 +75,7 @@ class TaxReport:
     year: int
     spot: GainBucket = field(default_factory=GainBucket)
     gifts_sent: GainBucket = field(default_factory=GainBucket)
+    nfts: GainBucket = field(default_factory=GainBucket)
     income_taxable: dict[str, Decimal] = field(default_factory=dict)
     income_nontaxable: Decimal = ZERO
     lost_eur: Decimal = ZERO
@@ -91,7 +92,7 @@ class TaxReport:
 
     @property
     def capital_gains_total(self) -> Decimal:
-        return self.spot.gain_eur + self.gifts_sent.gain_eur
+        return self.spot.gain_eur + self.gifts_sent.gain_eur + self.nfts.gain_eur
 
     @property
     def income_taxable_total(self) -> Decimal:
@@ -103,6 +104,58 @@ CENT = Decimal("0.01")
 
 def _eur(value: Decimal) -> float:
     return float(value.quantize(CENT))
+
+
+_CASILLAS_AYUDA = (
+    "Las ganancias/pérdidas patrimoniales por transmisión de monedas virtuales "
+    "tributan en la BASE IMPONIBLE DEL AHORRO (IRPF, Modelo 100). Se consignan en "
+    "el apartado “Ganancias y pérdidas patrimoniales derivadas de la transmisión de "
+    "monedas virtuales por particulares” (en la Renta 2023/2024, casillas del entorno "
+    "1800–1814: tipo de moneda, fecha y valor de transmisión, fecha y valor de "
+    "adquisición). Cada activo va en una entrada independiente. Los NFT y los "
+    "márgenes/derivados/futuros tienen su propio bloque. Verifica la numeración exacta "
+    "de casillas con el modelo del ejercicio vigente o con tu asesor: cambia cada año."
+)
+
+
+def declaration_guide(report: "TaxReport") -> dict:
+    """Guía final para volcar el informe en la declaración de la renta (IRPF).
+
+    Agrupa por activo (no se pueden volcar todos los registros): fecha más temprana
+    de compra y más tardía de venta, precio medio, y suma de resultados — cuadrada
+    con el total de ganancias patrimoniales.
+    """
+    resumen = []
+    suma = ZERO
+    for d in report.details:
+        qty = sum((r.quantity for r in d.rows), ZERO)
+        buys = [r.acquired_at for r in d.rows if r.acquired_at]
+        sells = [r.sold_at for r in d.rows]
+        resumen.append({
+            "activo": d.symbol,
+            "cantidad": float(qty),
+            "primera_compra": min(buys).date().isoformat() if buys else None,
+            "ultima_venta": max(sells).date().isoformat() if sells else None,
+            "precio_medio_compra_eur": _eur(d.cost_eur / qty) if qty else 0.0,
+            "precio_medio_venta_eur": _eur(d.proceeds_eur / qty) if qty else 0.0,
+            "coste_total_eur": _eur(d.cost_eur),
+            "ingresos_total_eur": _eur(d.proceeds_eur),
+            "resultado_eur": _eur(d.gain_eur),
+        })
+        suma += d.gain_eur
+    total = report.capital_gains_total
+    return {
+        "ganancias_patrimoniales": {
+            "al_contado": _eur(report.spot.gain_eur),
+            "regalos_enviados": _eur(report.gifts_sent.gain_eur),
+            "nfts": _eur(report.nfts.gain_eur),
+            "margenes_derivados_futuros": 0.0,
+            "total_base_ahorro": _eur(total),
+        },
+        "resumen_por_activo": sorted(resumen, key=lambda x: x["activo"]),
+        "cuadre_ok": abs(float(suma - total)) < 0.01,
+        "casillas_ayuda": _CASILLAS_AYUDA,
+    }
 
 
 def report_to_dict(report: "TaxReport") -> dict:
@@ -121,6 +174,12 @@ def report_to_dict(report: "TaxReport") -> dict:
                     "coste_adquisicion": _eur(report.gifts_sent.cost_eur),
                     "ganancia": _eur(report.gifts_sent.gain_eur),
                 },
+                "nfts": {
+                    "precio_venta": _eur(report.nfts.proceeds_eur),
+                    "coste_adquisicion": _eur(report.nfts.cost_eur),
+                    "ganancia": _eur(report.nfts.gain_eur),
+                },
+                "margenes_derivados_futuros": 0.0,
                 "total": _eur(report.capital_gains_total),
                 "nota": "Introducir en la declaración de IRPF (base del ahorro).",
             },
@@ -165,6 +224,7 @@ def report_to_dict(report: "TaxReport") -> dict:
         "transferencias_internas_emparejadas": report.internal_transfers_matched,
         "adquisiciones_sin_precio": report.unpriced_inputs,
         "disposiciones_sin_adquisicion": report.untraced,
+        "guia_renta": declaration_guide(report),
     }
 
 
@@ -190,6 +250,7 @@ def load_events(session: Session) -> list[LedgerEvent]:
             is_fiat=asset.is_fiat,
             movement_id=mv.id,
             wallet_id=tx.wallet_id,
+            is_nft=asset.is_nft,
         ))
     return events
 
@@ -377,7 +438,9 @@ def build_traced_report(
             report.lost_eur += row.cost_basis_eur
         elif row.category == "stolen":
             report.stolen_eur += row.cost_basis_eur
-        if row.category in ("spot", "gift_sent"):
+        elif row.category == "nft":
+            report.nfts.add(row)
+        if row.category in ("spot", "gift_sent", "nft"):
             d = details.setdefault(row.fifo_key, AssetDetail(row.fifo_key, row.symbol))
             d.rows.append(row)
 
@@ -550,7 +613,9 @@ def build_report(
             report.lost_eur += row.cost_basis_eur
         elif row.category == "stolen":
             report.stolen_eur += row.cost_basis_eur
-        if row.category in ("spot", "gift_sent"):
+        elif row.category == "nft":
+            report.nfts.add(row)
+        if row.category in ("spot", "gift_sent", "nft"):
             d = details.setdefault(row.fifo_key,
                                    AssetDetail(row.fifo_key, row.symbol))
             d.rows.append(row)

@@ -156,7 +156,7 @@ def store_transfers(
         for t in group:
             asset = get_or_create_asset(
                 session, t.symbol, chain=eff_chain,
-                contract_address=t.contract, decimals=t.decimals,
+                contract_address=t.contract, decimals=t.decimals, is_nft=t.is_nft,
             )
             direction = Direction.FEE if t.is_fee else t.direction
             mv = Movement(

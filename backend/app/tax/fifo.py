@@ -66,6 +66,7 @@ class LedgerEvent:
     movement_id: int | None = None
     wallet_id: int | None = None
     is_internal: bool = False        # matched transfer between the user's own wallets
+    is_nft: bool = False
 
 
 @dataclass
@@ -190,7 +191,7 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult,
     pool but aren't sales (LP deposits, transfers to contracts/external)."""
     qty_left = ev.amount
     proceeds_per_unit = (ev.value_eur / ev.amount) if (ev.value_eur is not None and ev.amount) else None
-    category = DISPOSAL_CATEGORY.get(ev.tx_type, "spot")
+    category = "nft" if ev.is_nft else DISPOSAL_CATEGORY.get(ev.tx_type, "spot")
 
     while qty_left > 0:
         if not queue:

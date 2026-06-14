@@ -84,6 +84,8 @@ function AnnualReport() {
 
       <h2>Detalle por activo</h2>
       <AssetDetail rows={d?.detalle_por_activo ?? []} emptyLabel={`Sin disposiciones en ${year}.`} />
+
+      {d?.guia_renta && <Guide guide={d.guia_renta} />}
     </div>
   );
 }
@@ -153,6 +155,49 @@ function WalletReport() {
 
       <h2>Detalle por activo</h2>
       <AssetDetail rows={d?.detalle_por_activo ?? []} emptyLabel="Sin ventas en esta wallet/ejercicio." />
+
+      {d?.guia_renta && <Guide guide={d.guia_renta} />}
+    </div>
+  );
+}
+
+function Guide({ guide }: { guide: NonNullable<import("../api").Report["guia_renta"]> }) {
+  const gp = guide.ganancias_patrimoniales;
+  return (
+    <div className="card" style={{ borderColor: "var(--accent)" }}>
+      <h2 style={{ marginTop: 0 }}>Guía para la declaración de la renta (IRPF)</h2>
+      <table style={{ maxWidth: 520 }}>
+        <tbody>
+          <tr><td>Ganancias/pérdidas al contado</td><td className="num">{eur(gp.al_contado)}</td></tr>
+          <tr><td>Regalos enviados</td><td className="num">{eur(gp.regalos_enviados)}</td></tr>
+          <tr><td>NFTs</td><td className="num">{eur(gp.nfts)}</td></tr>
+          <tr><td>Márgenes/derivados/futuros</td><td className="num">{eur(gp.margenes_derivados_futuros)}</td></tr>
+          <tr><td><strong>TOTAL (base imponible del ahorro)</strong></td>
+            <td className="num"><strong style={{ color: gp.total_base_ahorro >= 0 ? "var(--green)" : "var(--red)" }}>{eur(gp.total_base_ahorro)}</strong></td></tr>
+        </tbody>
+      </table>
+
+      <h2 style={{ fontSize: 14 }}>Resumen agrupado por activo {guide.cuadre_ok ? "✓" : "⚠"}</h2>
+      <table>
+        <thead><tr>
+          <th>Activo</th><th className="num">Cantidad</th><th>1ª compra</th><th>Últ. venta</th>
+          <th className="num">P.m. compra</th><th className="num">P.m. venta</th><th className="num">Resultado</th>
+        </tr></thead>
+        <tbody>
+          {guide.resumen_por_activo.map((a) => (
+            <tr key={a.activo}>
+              <td><strong>{a.activo}</strong></td>
+              <td className="num mono">{num(a.cantidad)}</td>
+              <td className="muted">{a.primera_compra ?? "—"}</td>
+              <td className="muted">{a.ultima_venta ?? "—"}</td>
+              <td className="num">{eur(a.precio_medio_compra_eur)}</td>
+              <td className="num">{eur(a.precio_medio_venta_eur)}</td>
+              <td className={`num ${a.resultado_eur >= 0 ? "pos" : "neg"}`}>{eur(a.resultado_eur)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>{guide.casillas_ayuda}</p>
     </div>
   );
 }

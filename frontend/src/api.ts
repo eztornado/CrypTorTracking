@@ -87,6 +87,20 @@ export interface Report {
   }>;
   avisos: string[];
   filas_sin_precio: number;
+  guia_renta?: {
+    ganancias_patrimoniales: {
+      al_contado: number; regalos_enviados: number; nfts: number;
+      margenes_derivados_futuros: number; total_base_ahorro: number;
+    };
+    resumen_por_activo: Array<{
+      activo: string; cantidad: number; primera_compra: string | null;
+      ultima_venta: string | null; precio_medio_compra_eur: number;
+      precio_medio_venta_eur: number; coste_total_eur: number;
+      ingresos_total_eur: number; resultado_eur: number;
+    }>;
+    cuadre_ok: boolean;
+    casillas_ayuda: string;
+  };
   adquisiciones_sin_precio?: Array<{
     movimiento_id: number;
     activo: string;

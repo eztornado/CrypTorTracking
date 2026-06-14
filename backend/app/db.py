@@ -29,6 +29,7 @@ def init_db() -> None:
 _ADD_COLUMNS = [
     ("wallets", "sync_status", "VARCHAR DEFAULT 'idle'"),
     ("wallets", "sync_detail", "VARCHAR"),
+    ("assets", "is_nft", "BOOLEAN DEFAULT 0"),
 ]
 
 

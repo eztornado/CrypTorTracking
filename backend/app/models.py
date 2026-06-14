@@ -152,6 +152,7 @@ class Asset(SQLModel, table=True):
     decimals: Optional[int] = None
     coingecko_id: Optional[str] = None
     is_fiat: bool = Field(default=False)
+    is_nft: bool = Field(default=False)
     # Pool key for FIFO — same key = same homogeneous asset. Defaults to symbol.
     fifo_key: str = Field(index=True, default="")
     created_at: datetime = Field(
