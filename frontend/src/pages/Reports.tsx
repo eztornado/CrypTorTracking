@@ -8,6 +8,12 @@ export default function Reports() {
   const [year, setYear] = useState(2025);
   const report = useQuery({ queryKey: ["report", year], queryFn: () => api.report(year) });
   const [msg, setMsg] = useState<string | null>(null);
+  const [showResidency, setShowResidency] = useState(false);
+  const residency = useQuery({
+    queryKey: ["report-residency"],
+    queryFn: api.reportResidency,
+    enabled: showResidency,
+  });
   const [showScoped, setShowScoped] = useState(false);
   const [mode, setMode] = useState<"isolated" | "traced">("traced");
   const scoped = useQuery({
@@ -46,10 +52,51 @@ export default function Reports() {
         </div>
       </div>
 
+      <div className="card" style={{ borderColor: "var(--accent)" }}>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <div>
+            <strong>★ Informe completo de residencia en España</strong>
+            <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+              Todas las disposiciones (permutas on-chain + Binance) hasta el último
+              movimiento de Binance. FIFO global, coste real, retiradas consumen lote.
+            </div>
+          </div>
+          <button className="btn" onClick={() => setShowResidency((v) => !v)}>
+            {showResidency ? "Ocultar" : "Generar"}
+          </button>
+        </div>
+        {showResidency && residency.isLoading && <p className="muted" style={{ marginTop: 12 }}>Calculando FIFO completo… (puede tardar)</p>}
+        {showResidency && residency.data && (
+          <div style={{ marginTop: 12 }}>
+            <div className="cards">
+              <div className="card stat">
+                <div className="label">Resultado (base del ahorro)</div>
+                <div className="value" style={{ color: residency.data.resumen.ganancias_capital.total >= 0 ? "var(--green)" : "var(--red)" }}>
+                  {eur(residency.data.resumen.ganancias_capital.total)}
+                </div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>corte: {residency.data.corte_residencia?.slice(0, 10)}</div>
+              </div>
+              <div className="card stat">
+                <div className="label">Precio de venta</div>
+                <div className="value">{eur(residency.data.resumen.ganancias_capital.al_contado.precio_venta)}</div>
+              </div>
+              <div className="card stat">
+                <div className="label">Coste de adquisición</div>
+                <div className="value">{eur(residency.data.resumen.ganancias_capital.al_contado.coste_adquisicion)}</div>
+              </div>
+            </div>
+            {residency.data.filas_sin_precio > 0 && (
+              <div className="warn">⚠ {residency.data.filas_sin_precio} disposiciones sin precio (memecoins sin fuente). El resto está valorado.</div>
+            )}
+            <a className="btn" href={api.reportResidencyPdfUrl()} target="_blank" rel="noreferrer">Descargar PDF completo</a>
+          </div>
+        )}
+      </div>
+
       <div className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div>
-            <strong>Informe acotado a Binance (residencia en España)</strong>
+            <strong>Informe acotado a Binance (solo conversiones a EUR)</strong>
             <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
               FIFO solo sobre los movimientos del informe de Binance. Depósitos crypto
               valorados a precio de mercado histórico en su fecha.

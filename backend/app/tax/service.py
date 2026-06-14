@@ -405,14 +405,16 @@ def build_traced_report(
 
 
 def build_report(
-    session: Session, year: int | None = None, source: str | None = None
+    session: Session, year: int | None = None, source: str | None = None,
+    until: "datetime | None" = None,
 ) -> TaxReport:
     """FIFO capital-gains report.
 
     ``year``   None = every year combined.
     ``source`` None = all wallets/exchanges; e.g. "binance" restricts the FIFO to
-               just that ledger (deposits valued at historical market price). Used
-               for the Spanish-residency report scoped to declared Binance moves.
+               just that ledger (deposits valued at historical market price).
+    ``until``  only report disposals on/before this instant (residency cutoff).
+               FIFO still runs over the full history so cost basis is intact.
     """
     events = load_events(session)
     if source:
@@ -425,6 +427,8 @@ def build_report(
     details: dict[str, AssetDetail] = {}
     for row in fifo.disposals:
         if year is not None and row.sold_at.year != year:
+            continue
+        if until is not None and row.sold_at > until:
             continue
         if row.needs_price:
             report.rows_needing_price += 1
@@ -443,6 +447,8 @@ def build_report(
 
     for inc in fifo.income:
         if year is not None and inc.when.year != year:
+            continue
+        if until is not None and inc.when > until:
             continue
         if inc.taxable:
             key = INCOME_LABELS.get(inc.tx_type, "otros_ingresos")

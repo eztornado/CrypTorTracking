@@ -147,6 +147,9 @@ export const api = {
   report: (year: number) => http<Report>(`/api/reports/${year}`),
   reportPdfUrl: (year: number) => `/api/reports/${year}/pdf`,
 
+  reportResidency: () => http<Report & { corte_residencia: string | null }>("/api/reports/residency"),
+  reportResidencyPdfUrl: () => "/api/reports/residency/pdf",
+
   reportScoped: (source?: string, year?: number, mode: "isolated" | "traced" = "isolated") => {
     const q = new URLSearchParams();
     if (source) q.set("source", source);
