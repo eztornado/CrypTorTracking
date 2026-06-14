@@ -33,7 +33,7 @@ def health() -> dict:
 
 
 # Routers are attached here as they are implemented.
-from .api import wallets, transactions, imports, prices, reports, balances  # noqa: E402
+from .api import wallets, transactions, imports, prices, reports, balances, maintenance  # noqa: E402
 
-for _router in (wallets, transactions, imports, prices, reports, balances):
+for _router in (wallets, transactions, imports, prices, reports, balances, maintenance):
     app.include_router(_router.router)
