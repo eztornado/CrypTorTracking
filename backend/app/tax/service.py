@@ -340,12 +340,12 @@ def _describe_movements(session: Session, ids: set[int]) -> list[dict]:
 
 
 def build_traced_report(
-    session: Session, disposal_source: str, year: int | None = None
+    session: Session, wallet_id: int, year: int | None = None
 ) -> TaxReport:
-    """Most-exact FIFO for one ledger's disposals: runs GLOBAL FIFO (so cost basis
-    traces to the real on-chain acquisition via internal-transfer matching), then
-    reports only disposals whose sell side is ``disposal_source`` (e.g. binance).
-    Lists the unpriced acquisitions feeding those disposals so they can be fixed.
+    """Most-exact FIFO for ONE wallet's disposals: runs GLOBAL FIFO (so cost basis
+    traces to the real acquisition via internal-transfer matching), then reports
+    only disposals that settled in ``wallet_id``. Lists the unpriced acquisitions
+    feeding those disposals so they can be fixed.
     """
     events = load_events(session)
     internal = match_internal_transfers(events)
@@ -358,7 +358,7 @@ def build_traced_report(
     untraced: dict[str, Decimal] = defaultdict(lambda: ZERO)
 
     for row in fifo.disposals:
-        if row.sell_source != disposal_source:
+        if row.sell_wallet_id != wallet_id:
             continue
         if year is not None and row.sold_at.year != year:
             continue
@@ -409,9 +409,10 @@ def build_traced_report(
 _STABLE = {"USDC", "USDT", "DAI", "BUSD", "FDUSD", "USDE"}
 
 
-def build_lineage(session: Session, source: str = "binance") -> dict:
-    """Trace, via FIFO, every permuta (swap) that fed the assets sold on
-    ``source`` (Binance), back to their value origin (stablecoin/fiat/deposit).
+def build_lineage(session: Session, wallet_id: int, year: int | None = None) -> dict:
+    """Trace, via FIFO, every permuta (swap) that fed the assets sold in
+    ``wallet_id`` (optionally limited to disposals in ``year``), back to their
+    value origin (stablecoin/fiat/deposit).
 
     Walks the FIFO consumption graph backwards: each sale -> its acquisition lots
     -> the swap that produced them -> what was spent -> recurse, stopping when the
@@ -446,7 +447,8 @@ def build_lineage(session: Session, source: str = "binance") -> dict:
 
     seeds = [
         r.sell_movement_id for r in fifo.disposals
-        if r.sell_source == source and r.sell_movement_id and r.category == "spot"
+        if r.sell_wallet_id == wallet_id and r.sell_movement_id and r.category == "spot"
+        and (year is None or r.sold_at.year == year)
     ]
     related_tx: set[int] = set()
     visited: set[int] = set()
@@ -497,7 +499,8 @@ def build_lineage(session: Session, source: str = "binance") -> dict:
         })
     permutas.sort(key=lambda p: p["fecha"])
     return {
-        "origen": source,
+        "wallet_id": wallet_id,
+        "year": year,
         "num_permutas": len(permutas),
         "permutas": permutas,
     }

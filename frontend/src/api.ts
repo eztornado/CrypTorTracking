@@ -147,24 +147,13 @@ export const api = {
   report: (year: number) => http<Report>(`/api/reports/${year}`),
   reportPdfUrl: (year: number) => `/api/reports/${year}/pdf`,
 
-  reportResidency: () => http<Report & { corte_residencia: string | null }>("/api/reports/residency"),
-  reportResidencyPdfUrl: () => "/api/reports/residency/pdf",
-  reportLineagePdfUrl: () => "/api/reports/lineage/pdf",
-
-  reportScoped: (source?: string, year?: number, mode: "isolated" | "traced" = "isolated") => {
-    const q = new URLSearchParams();
-    if (source) q.set("source", source);
-    if (year) q.set("year", String(year));
-    q.set("mode", mode);
-    return http<Report>(`/api/reports/scoped?${q.toString()}`);
-  },
-  reportScopedPdfUrl: (source?: string, year?: number, mode: "isolated" | "traced" = "isolated") => {
-    const q = new URLSearchParams();
-    if (source) q.set("source", source);
-    if (year) q.set("year", String(year));
-    q.set("mode", mode);
-    return `/api/reports/scoped/pdf?${q.toString()}`;
-  },
+  // Type B: per-wallet traced report + lineage, scoped to a year.
+  reportByWallet: (walletId: number, year?: number) =>
+    http<Report>(`/api/reports/by-wallet/${walletId}${year ? `?year=${year}` : ""}`),
+  reportByWalletPdfUrl: (walletId: number, year?: number) =>
+    `/api/reports/by-wallet/${walletId}/pdf${year ? `?year=${year}` : ""}`,
+  reportByWalletLineagePdfUrl: (walletId: number, year?: number) =>
+    `/api/reports/by-wallet/${walletId}/lineage/pdf${year ? `?year=${year}` : ""}`,
 
   resolvePrices: () =>
     http<{ resolved: number; failed: number; failures: string[] }>("/api/prices/resolve", {

@@ -84,6 +84,7 @@ class DisposalRow:
     needs_price: bool = False       # valuation was missing somewhere
     buy_movement_id: int | None = None   # acquisition lot feeding this disposal
     sell_movement_id: int | None = None  # the disposal's own movement
+    sell_wallet_id: int | None = None    # wallet where the disposal settled
     cost_missing: bool = False           # the consumed lot had no EUR cost basis
     buy_wallet: str | None = None        # acquisition wallet label (filled in service)
 
@@ -205,7 +206,7 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult,
                 sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
                 gain_eur=proceeds - cost, category=category,
                 needs_price=proceeds_per_unit is None, cost_missing=True,
-                sell_movement_id=ev.movement_id,
+                sell_movement_id=ev.movement_id, sell_wallet_id=ev.wallet_id,
             ))
             qty_left = ZERO
             break
@@ -222,7 +223,7 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult,
                 gain_eur=proceeds - cost, category=category,
                 needs_price=(proceeds_per_unit is None) or lot.missing_cost,
                 buy_movement_id=lot.movement_id, cost_missing=lot.missing_cost,
-                sell_movement_id=ev.movement_id,
+                sell_movement_id=ev.movement_id, sell_wallet_id=ev.wallet_id,
             ))
         lot.remaining -= take
         qty_left -= take
