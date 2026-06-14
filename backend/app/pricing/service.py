@@ -30,9 +30,13 @@ def _is_placeholder_symbol(asset: Asset) -> bool:
 
 
 def _backfill_symbol(session: Session, asset: Asset, dl_symbol: Optional[str]) -> None:
-    """Replace a placeholder symbol with the real one from DefiLlama."""
+    """Replace a placeholder symbol with the real one, and re-pool if the new
+    symbol is a grouped major (e.g. a mint-prefix asset turns out to be WSOL ->
+    must join the SOL pool, not stay in its own chain:contract pool)."""
     if dl_symbol and _is_placeholder_symbol(asset) and dl_symbol.upper() != asset.symbol:
+        from ..assets import default_fifo_key
         asset.symbol = dl_symbol.upper()
+        asset.fifo_key = default_fifo_key(asset.symbol, asset.chain, asset.contract_address)
         session.add(asset)
 
 
