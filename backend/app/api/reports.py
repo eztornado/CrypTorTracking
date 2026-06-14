@@ -24,6 +24,24 @@ def _pdf(content: bytes, filename: str) -> Response:
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+_EVM = {"ethereum", "bsc", "base", "linea", "arbitrum", "polygon", "optimism", "avax", "hype"}
+
+
+def _wallet_legend(session: Session) -> list[dict]:
+    from sqlmodel import select as _select
+    from ..models import Wallet
+
+    out = []
+    for w in session.exec(_select(Wallet).order_by(Wallet.id)).all():
+        chain = w.chain.value if w.chain else None
+        out.append({
+            "nombre": w.label,
+            "red": "EVM" if chain in _EVM else (chain or "—"),
+            "direccion": w.address or "—",
+        })
+    return out
+
+
 # ---- B) Per-wallet report (traced FIFO + lineage), scoped to a year ---------- #
 @router.get("/by-wallet/{wallet_id}")
 def report_by_wallet(
@@ -42,7 +60,7 @@ def report_by_wallet_pdf(
     """Per-wallet fiscal report; includes the full permuta provenance by default."""
     report = build_traced_report(session, wallet_id, year)
     lin = build_lineage(session, wallet_id, year) if lineage else None
-    pdf = render_report_pdf(report, lineage=lin)
+    pdf = render_report_pdf(report, lineage=lin, wallets=_wallet_legend(session))
     return _pdf(pdf, f"informe_wallet_{wallet_id}_{year or 'todos'}.pdf")
 
 
@@ -71,4 +89,5 @@ def report_json(year: int, session: Session = Depends(get_session)) -> dict:
 @router.get("/{year}/pdf")
 def report_pdf(year: int, session: Session = Depends(get_session)) -> Response:
     report = build_report(session, year)
-    return _pdf(render_report_pdf(report), f"informe_fiscal_{year}.pdf")
+    pdf = render_report_pdf(report, wallets=_wallet_legend(session))
+    return _pdf(pdf, f"informe_fiscal_{year}.pdf")

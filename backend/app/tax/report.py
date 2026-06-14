@@ -36,7 +36,8 @@ def _money(value: float) -> str:
 
 
 def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
-                      lineage: dict | None = None) -> bytes:
+                      lineage: dict | None = None,
+                      wallets: list[dict] | None = None) -> bytes:
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
         buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
@@ -187,6 +188,26 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
         story.append(Spacer(1, 12))
         story.extend(_lineage_flowables(
             lineage, styles, "IV. Lineaje de permutas — origen de los fondos"))
+
+    if wallets:
+        story.append(Spacer(1, 12))
+        story.append(Paragraph("Leyenda de wallets", h2))
+        wdata = [["Nombre", "Red", "Dirección"]]
+        for w in wallets:
+            wdata.append([
+                w["nombre"], w["red"],
+                Paragraph(f'<font face="Courier" size="6">{w["direccion"]}</font>',
+                          styles["BodyText"]),
+            ])
+        wt = Table(wdata, repeatRows=1, colWidths=[40 * mm, 18 * mm, 116 * mm])
+        wt.setStyle(TableStyle([
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        story.append(wt)
 
     doc.build(story)
     return buf.getvalue()
