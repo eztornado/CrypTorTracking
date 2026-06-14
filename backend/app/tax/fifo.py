@@ -34,7 +34,11 @@ ACQUIRE_ONLY_TYPES = {TxType.DEPOSIT, TxType.GIFT_IN, TxType.MINTING,
 # Disposals (consume lots, realise gain/loss).
 DISPOSAL_TYPES = {TxType.SPEND, TxType.GIFT_OUT, TxType.LOST, TxType.STOLEN}
 # Movements that never touch the FIFO queue.
-NEUTRAL_TYPES = {TxType.TRANSFER, TxType.WITHDRAWAL}
+NEUTRAL_TYPES = {TxType.TRANSFER}
+# Outflows that REMOVE lots from the pool without realising a taxable gain
+# (LP deposits, sends to contracts/external). Leaving these neutral lets lots
+# pile up (LP round-trips double-counted), wildly inflating cost basis.
+REMOVE_TYPES = {TxType.WITHDRAWAL}
 
 # Report category for a disposal, by transaction type.
 DISPOSAL_CATEGORY = {
@@ -130,6 +134,8 @@ def _classify_direction(ev: LedgerEvent) -> str:
     if ev.tx_type == TxType.TRADE or ev.tx_type == TxType.FEE \
             or ev.tx_type in DISPOSAL_TYPES:
         return "dispose"
+    if ev.tx_type in REMOVE_TYPES:
+        return "remove"
     return "neutral"
 
 
@@ -168,18 +174,26 @@ def run_fifo(events: list[LedgerEvent]) -> FifoResult:
             ))
         elif role == "dispose":
             _consume(ev, queues[ev.fifo_key], result)
+        elif role == "remove":
+            _consume(ev, queues[ev.fifo_key], result, record=False)
 
     result.open_lots = {k: list(q) for k, q in queues.items() if q}
     return result
 
 
-def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult) -> None:
+def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult,
+             record: bool = True) -> None:
+    """Consume ``ev.amount`` from the queue (FIFO). ``record=False`` removes the
+    quantity without emitting a taxable disposal — for outflows that leave the
+    pool but aren't sales (LP deposits, transfers to contracts/external)."""
     qty_left = ev.amount
     proceeds_per_unit = (ev.value_eur / ev.amount) if (ev.value_eur is not None and ev.amount) else None
     category = DISPOSAL_CATEGORY.get(ev.tx_type, "spot")
 
     while qty_left > 0:
         if not queue:
+            if not record:
+                break  # removing coins with no lot on record: nothing to do
             # No acquisition on record -> phantom lot with zero basis (flagged).
             take = qty_left
             cost = ZERO
@@ -198,14 +212,15 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult) -> None:
         take = min(qty_left, lot.remaining)
         cost = take * lot.cost_per_unit
         proceeds = (proceeds_per_unit * take) if proceeds_per_unit is not None else ZERO
-        result.disposals.append(DisposalRow(
-            fifo_key=ev.fifo_key, symbol=ev.symbol, quantity=take,
-            acquired_at=lot.acquired_at, sold_at=ev.when, buy_source=lot.source,
-            sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
-            gain_eur=proceeds - cost, category=category,
-            needs_price=(proceeds_per_unit is None) or lot.missing_cost,
-            buy_movement_id=lot.movement_id, cost_missing=lot.missing_cost,
-        ))
+        if record:
+            result.disposals.append(DisposalRow(
+                fifo_key=ev.fifo_key, symbol=ev.symbol, quantity=take,
+                acquired_at=lot.acquired_at, sold_at=ev.when, buy_source=lot.source,
+                sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
+                gain_eur=proceeds - cost, category=category,
+                needs_price=(proceeds_per_unit is None) or lot.missing_cost,
+                buy_movement_id=lot.movement_id, cost_missing=lot.missing_cost,
+            ))
         lot.remaining -= take
         qty_left -= take
         if lot.remaining <= 0:

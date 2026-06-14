@@ -1,6 +1,7 @@
 """Upstream price/FX providers. All free, no API key required."""
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -171,6 +172,18 @@ def coingecko_id_for(asset: Asset, client: httpx.Client) -> Optional[str]:
     return cid
 
 
+# Throttle CoinGecko to stay under the plan's 300 calls/min (0.22s spacing).
+_CG_MIN_INTERVAL = 0.22
+_cg_last_call = [0.0]
+
+
+def _cg_throttle() -> None:
+    wait = _CG_MIN_INTERVAL - (time.monotonic() - _cg_last_call[0])
+    if wait > 0:
+        time.sleep(wait)
+    _cg_last_call[0] = time.monotonic()
+
+
 def fetch_coingecko_history_eur(
     coin_id: str, day: date, client: httpx.Client
 ) -> Optional[Decimal]:
@@ -179,14 +192,20 @@ def fetch_coingecko_history_eur(
         return None
     url = f"{settings.coingecko_pro_base}/coins/{coin_id}/history"
     params = {"date": day.strftime("%d-%m-%Y"), "localization": "false"}
-    try:
-        r = client.get(url, params=params, headers=_cg_headers())
-        if r.status_code != 200:
+    for _ in range(4):
+        _cg_throttle()
+        try:
+            r = client.get(url, params=params, headers=_cg_headers())
+            if r.status_code == 429:           # rate limited -> back off and retry
+                time.sleep(2)
+                continue
+            if r.status_code != 200:
+                return None
+            eur = r.json().get("market_data", {}).get("current_price", {}).get("eur")
+            return Decimal(str(eur)) if eur is not None else None
+        except (httpx.HTTPError, ValueError, KeyError):
             return None
-        eur = r.json().get("market_data", {}).get("current_price", {}).get("eur")
-        return Decimal(str(eur)) if eur is not None else None
-    except (httpx.HTTPError, ValueError, KeyError):
-        return None
+    return None
 
 
 _FX_CACHE: dict[date, Decimal] = {}
