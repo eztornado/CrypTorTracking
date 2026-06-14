@@ -247,33 +247,51 @@ def match_internal_transfers(events: list[LedgerEvent]) -> int:
 
 
 def build_balances(session: Session, year: int | None = None) -> list[dict]:
-    """Per-asset holdings (quantity + cost basis) at the end of ``year``.
+    """Per-asset holdings at the end of ``year``.
 
-    Holdings come from the FIFO open lots after replaying every event up to the
-    cutoff, so the cost basis reflects the actual unsold lots.
+    Quantity is the signed LEDGER sum (every IN minus every OUT/FEE) per asset —
+    not the FIFO open lots. FIFO lots are for tax cost basis and leave withdrawals
+    as no-ops, which massively inflates holdings; the ledger sum is the real
+    balance, and internal transfers between own wallets cancel out automatically.
+    Average cost is a best-effort weighted average over the *priced* acquisitions.
     """
     events = load_events(session)
-    match_internal_transfers(events)
     if year is not None:
-        cutoff_year = year
-        events = [e for e in events if e.when.year <= cutoff_year]
-    fifo = run_fifo(events)
+        events = [e for e in events if e.when.year <= year]
+
+    DUST = Decimal("0.000001")
+    agg: dict[str, dict] = {}
+    for e in events:
+        if e.is_fiat:
+            continue
+        a = agg.setdefault(e.fifo_key, {
+            "symbol": e.symbol, "qty": ZERO, "priced_cost": ZERO, "priced_qty": ZERO,
+        })
+        a["symbol"] = e.symbol
+        if e.direction == Direction.IN:
+            a["qty"] += e.amount
+            if e.value_eur is not None and e.amount > 0:
+                a["priced_cost"] += e.value_eur
+                a["priced_qty"] += e.amount
+        else:  # OUT or FEE leave the wallet
+            a["qty"] -= e.amount
 
     out: list[dict] = []
-    symbol_by_key: dict[str, str] = {e.fifo_key: e.symbol for e in events}
-    for key, lots in fifo.open_lots.items():
-        qty = sum((lot.remaining for lot in lots), ZERO)
-        if qty <= 0:
+    for key, a in agg.items():
+        qty = a["qty"]
+        if qty <= DUST:
             continue
-        cost = sum((lot.remaining * lot.cost_per_unit for lot in lots), ZERO)
+        avg = (a["priced_cost"] / a["priced_qty"]) if a["priced_qty"] > 0 else ZERO
+        priced_pct = float(min(a["priced_qty"], qty) / qty) if qty else 0.0
         out.append({
             "fifo_key": key,
-            "activo": symbol_by_key.get(key, key),
+            "activo": a["symbol"],
             "cantidad": float(qty),
-            "coste_base_eur": _eur(cost),
-            "coste_medio_eur": _eur(cost / qty) if qty else 0.0,
+            "coste_medio_eur": _eur(avg),
+            "coste_base_eur": _eur(avg * qty),
+            "cobertura_precio": round(priced_pct, 2),  # share of qty with a known price
         })
-    out.sort(key=lambda d: d["activo"])
+    out.sort(key=lambda d: -d["coste_base_eur"])
     return out
 
 

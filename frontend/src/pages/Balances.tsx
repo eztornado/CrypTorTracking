@@ -31,6 +31,7 @@ export default function Balances() {
             <tr>
               <th>Activo</th><th className="num">Cantidad</th>
               <th className="num">Coste medio</th><th className="num">Coste base (EUR)</th>
+              <th className="num">Precio cubierto</th>
             </tr>
           </thead>
           <tbody>
@@ -38,12 +39,15 @@ export default function Balances() {
               <tr key={h.fifo_key}>
                 <td><strong>{h.activo}</strong></td>
                 <td className="num mono">{num(h.cantidad)}</td>
-                <td className="num">{eur(h.coste_medio_eur)}</td>
-                <td className="num">{eur(h.coste_base_eur)}</td>
+                <td className="num">{h.cobertura_precio > 0 ? eur(h.coste_medio_eur) : "—"}</td>
+                <td className="num">{h.cobertura_precio > 0 ? eur(h.coste_base_eur) : "—"}</td>
+                <td className="num" style={{ color: h.cobertura_precio >= 1 ? "var(--green)" : h.cobertura_precio > 0 ? "var(--amber)" : "var(--muted)" }}>
+                  {Math.round(h.cobertura_precio * 100)}%
+                </td>
               </tr>
             ))}
             {bal.data?.holdings.length === 0 && (
-              <tr><td colSpan={4} className="empty">Sin tenencias a fin de {year}.</td></tr>
+              <tr><td colSpan={5} className="empty">Sin tenencias a fin de {year}.</td></tr>
             )}
           </tbody>
         </table>

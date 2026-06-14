@@ -48,6 +48,7 @@ export interface Balance {
   cantidad: number;
   coste_base_eur: number;
   coste_medio_eur: number;
+  cobertura_precio: number;
 }
 
 export interface ReportDetailRow {
