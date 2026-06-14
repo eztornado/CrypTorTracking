@@ -29,6 +29,14 @@ LAMPORTS = Decimal(10) ** SOL_DECIMALS
 WSOL_MINT = "So11111111111111111111111111111111111111112"
 
 
+def _q9(amount: Decimal) -> str:
+    """Canonical amount key at SOL precision (so 5 and 5.0 compare equal)."""
+    try:
+        return format(amount.quantize(Decimal("1e-9")), "f")
+    except Exception:
+        return format(amount, "f")
+
+
 class SolanaConnector(ChainConnector):
     chain = Chain.SOLANA
 
@@ -106,9 +114,12 @@ class SolanaConnector(ChainConnector):
         return out
 
     def _parse_tx(self, tx: dict, address: str, out: list[RawTransfer]) -> None:
+        from collections import Counter
+
         sig = tx.get("signature")
         when = datetime.fromtimestamp(int(tx.get("timestamp", 0)), tz=timezone.utc)
-        legs: list[RawTransfer] = []
+        native_sol: Counter = Counter()   # (direction, amount) -> count of native legs
+        wsol: list[tuple] = []            # (direction, amount) of WSOL token legs
 
         for tt in tx.get("tokenTransfers", []):
             mint = tt.get("mint")
@@ -121,14 +132,10 @@ class SolanaConnector(ChainConnector):
                 direction = Direction.OUT
             else:
                 continue
-            # Wrapped SOL is economically native SOL: emit as SOL (no contract) so
-            # it pools with native, and gets deduped against the native leg below.
             if mint == WSOL_MINT:
-                legs.append(RawTransfer(tx_hash=sig, when=when, symbol="SOL",
-                                        amount=abs(amount), direction=direction,
-                                        decimals=SOL_DECIMALS))
+                wsol.append((direction, abs(amount)))   # decided after natives
             else:
-                legs.append(RawTransfer(
+                out.append(RawTransfer(
                     tx_hash=sig, when=when, symbol=self._symbol_for(mint),
                     amount=abs(amount), contract=mint, direction=direction,
                 ))
@@ -137,27 +144,28 @@ class SolanaConnector(ChainConnector):
             lam = Decimal(str(nt.get("amount", 0) or 0))
             if lam == 0:
                 continue
-            amount = lam / LAMPORTS
+            amount = abs(lam / LAMPORTS)
             if nt.get("toUserAccount") == address:
                 direction = Direction.IN
             elif nt.get("fromUserAccount") == address:
                 direction = Direction.OUT
             else:
                 continue
-            legs.append(RawTransfer(tx_hash=sig, when=when, symbol="SOL",
-                                    amount=abs(amount), direction=direction,
-                                    decimals=SOL_DECIMALS))
+            native_sol[(direction, _q9(amount))] += 1
+            out.append(RawTransfer(tx_hash=sig, when=when, symbol="SOL",
+                                   amount=amount, direction=direction,
+                                   decimals=SOL_DECIMALS))
 
-        # Drop duplicate SOL legs (Helius reports both the WSOL token transfer and
-        # the native SOL transfer for the same wrap/unwrap -> would double-count).
-        seen_sol: set = set()
-        for t in legs:
-            if t.symbol == "SOL":
-                k = (t.direction, format(t.amount, "f"))
-                if k in seen_sol:
-                    continue
-                seen_sol.add(k)
-            out.append(t)
+        # Wrapped SOL == native SOL on wrap/unwrap. Keep a WSOL leg only if it has
+        # NO matching native leg (so two genuine native sends aren't collapsed).
+        for direction, amount in wsol:
+            key = (direction, _q9(amount))
+            if native_sol.get(key, 0) > 0:
+                native_sol[key] -= 1   # consume the match -> drop this WSOL leg
+            else:
+                out.append(RawTransfer(tx_hash=sig, when=when, symbol="SOL",
+                                       amount=amount, direction=direction,
+                                       decimals=SOL_DECIMALS))
 
         # Network fee paid by this wallet.
         fee = Decimal(str(tx.get("fee", 0) or 0)) / LAMPORTS
