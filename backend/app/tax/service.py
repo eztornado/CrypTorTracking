@@ -83,6 +83,7 @@ class TaxReport:
     warnings: list[str] = field(default_factory=list)
     rows_needing_price: int = 0
     internal_transfers_matched: int = 0
+    hidden_dust: int = 0  # zero-value spam/dust assets omitted from the detail
     # Acquisitions (operations) that feed the reported disposals but lack an EUR
     # cost — complete these for an exact figure.
     unpriced_inputs: list[dict] = field(default_factory=list)
@@ -160,6 +161,7 @@ def report_to_dict(report: "TaxReport") -> dict:
         ],
         "avisos": report.warnings,
         "filas_sin_precio": report.rows_needing_price,
+        "activos_dust_ocultados": report.hidden_dust,
         "transferencias_internas_emparejadas": report.internal_transfers_matched,
         "adquisiciones_sin_precio": report.unpriced_inputs,
         "disposiciones_sin_adquisicion": report.untraced,
@@ -386,7 +388,7 @@ def build_traced_report(
     for r in all_rows:
         r.buy_wallet = wallet_by_mv.get(r.buy_movement_id)
 
-    report.details = sorted(details.values(), key=lambda d: d.symbol)
+    report.details, report.hidden_dust = _drop_zero_sum(details.values())
     report.unpriced_inputs = _describe_movements(session, unpriced_ids)
     report.untraced = [
         {"activo": k, "cantidad_sin_origen": float(v)} for k, v in sorted(untraced.items())
@@ -456,10 +458,23 @@ def build_report(
         else:
             report.income_nontaxable += inc.value_eur
 
-    report.details = sorted(details.values(), key=lambda d: d.symbol)
+    report.details, report.hidden_dust = _drop_zero_sum(details.values())
     if report.rows_needing_price:
         report.warnings.append(
             f"{report.rows_needing_price} disposiciones sin precio EUR; "
             "valora manualmente para un informe exacto."
         )
     return report
+
+
+def _drop_zero_sum(details) -> tuple[list, int]:
+    """Hide assets whose cost AND proceeds round to 0 EUR (spam/dust received with
+    no value) to keep the report readable. Totals are unaffected (they add 0)."""
+    kept, hidden = [], 0
+    for d in details:
+        if round(float(d.cost_eur), 2) == 0 and round(float(d.proceeds_eur), 2) == 0:
+            hidden += 1
+        else:
+            kept.append(d)
+    kept.sort(key=lambda d: d.symbol)
+    return kept, hidden

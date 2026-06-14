@@ -102,6 +102,10 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None) -> 
     # --- II. Transacciones por activo -------------------------------------- #
     story.append(Spacer(1, 10))
     story.append(Paragraph("II. Transacciones — Ganancias/pérdidas por activo", h2))
+    if report.hidden_dust:
+        story.append(Paragraph(
+            f"(Se omiten {report.hidden_dust} activos spam/dust con valor 0 € para "
+            "mayor legibilidad; no afectan a los totales.)", normal))
     for d in report.details:
         story.append(Spacer(1, 6))
         story.append(Paragraph(f"Activo: {d.symbol}", normal))
