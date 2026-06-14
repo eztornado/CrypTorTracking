@@ -89,7 +89,10 @@ export default function Reports() {
             {residency.data.filas_sin_precio > 0 && (
               <div className="warn">⚠ {residency.data.filas_sin_precio} disposiciones sin precio (memecoins sin fuente). El resto está valorado.</div>
             )}
-            <a className="btn" href={api.reportResidencyPdfUrl()} target="_blank" rel="noreferrer">Descargar PDF completo</a>
+            <div className="row">
+              <a className="btn" href={api.reportResidencyPdfUrl()} target="_blank" rel="noreferrer">Descargar PDF (resumen Binance)</a>
+              <a className="btn secondary" href={api.reportLineagePdfUrl()} target="_blank" rel="noreferrer">Descargar lineaje de permutas</a>
+            </div>
           </div>
         )}
       </div>

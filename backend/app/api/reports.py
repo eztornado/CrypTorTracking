@@ -9,7 +9,7 @@ from sqlmodel import Session
 
 from ..db import get_session
 from ..tax.report import render_report_pdf
-from ..tax.service import build_report, build_traced_report, report_to_dict
+from ..tax.service import build_lineage, build_report, build_traced_report, report_to_dict
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -29,6 +29,22 @@ def report_residency(session: Session = Depends(get_session)) -> dict:
     on-chain acquisitions. Unrelated on-chain trades are excluded."""
     report = build_traced_report(session, "binance")
     return report_to_dict(report)
+
+
+@router.get("/lineage")
+def report_lineage(session: Session = Depends(get_session)) -> dict:
+    """Full FIFO provenance: every permuta that fed the Binance-sold assets,
+    traced back to its value origin (stablecoin/fiat/deposit)."""
+    return build_lineage(session, "binance")
+
+
+@router.get("/lineage/pdf")
+def report_lineage_pdf(session: Session = Depends(get_session)) -> Response:
+    from ..tax.report import render_lineage_pdf
+
+    pdf = render_lineage_pdf(build_lineage(session, "binance"))
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="lineaje_permutas.pdf"'})
 
 
 @router.get("/residency/pdf")

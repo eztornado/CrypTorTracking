@@ -406,6 +406,103 @@ def build_traced_report(
     return report
 
 
+_STABLE = {"USDC", "USDT", "DAI", "BUSD", "FDUSD", "USDE"}
+
+
+def build_lineage(session: Session, source: str = "binance") -> dict:
+    """Trace, via FIFO, every permuta (swap) that fed the assets sold on
+    ``source`` (Binance), back to their value origin (stablecoin/fiat/deposit).
+
+    Walks the FIFO consumption graph backwards: each sale -> its acquisition lots
+    -> the swap that produced them -> what was spent -> recurse, stopping when the
+    spent asset is a stablecoin/fiat (the EUR-equivalent origin) or a deposit.
+    """
+    events = load_events(session)
+    match_internal_transfers(events)
+    fifo = run_fifo(events)
+
+    sell_to_buys: dict[int, set[int]] = defaultdict(set)
+    for r in fifo.disposals:
+        if r.sell_movement_id and r.buy_movement_id:
+            sell_to_buys[r.sell_movement_id].add(r.buy_movement_id)
+
+    rows = session.exec(
+        select(Movement, Transaction, Asset)
+        .join(Transaction, Movement.transaction_id == Transaction.id)
+        .join(Asset, Movement.asset_id == Asset.id)
+    ).all()
+    wallet_labels = dict(session.exec(select(Wallet.id, Wallet.label)).all())
+    mv_info: dict[int, dict] = {}
+    tx_legs: dict[int, list[int]] = defaultdict(list)
+    for mv, tx, a in rows:
+        mv_info[mv.id] = {
+            "tx_id": tx.id, "symbol": a.symbol, "direction": mv.direction.value,
+            "amount": mv.amount, "value_eur": mv.value_eur, "when": tx.datetime_utc,
+            "wallet": wallet_labels.get(tx.wallet_id), "source": tx.source,
+            "type": tx.type.value, "tx_hash": tx.tx_hash,
+            "is_fiat": a.is_fiat, "is_stable": a.symbol.upper() in _STABLE,
+        }
+        tx_legs[tx.id].append(mv.id)
+
+    seeds = [
+        r.sell_movement_id for r in fifo.disposals
+        if r.sell_source == source and r.sell_movement_id and r.category == "spot"
+    ]
+    related_tx: set[int] = set()
+    visited: set[int] = set()
+    frontier = list(seeds)
+    # include the Binance sale transactions themselves
+    for mv_id in seeds:
+        if mv_id in mv_info:
+            related_tx.add(mv_info[mv_id]["tx_id"])
+
+    while frontier:
+        sell_mv = frontier.pop()
+        if sell_mv in visited:
+            continue
+        visited.add(sell_mv)
+        for buy_mv in sell_to_buys.get(sell_mv, ()):
+            info = mv_info.get(buy_mv)
+            if not info:
+                continue
+            tx_id = info["tx_id"]
+            related_tx.add(tx_id)
+            for leg_mv in tx_legs.get(tx_id, ()):
+                leg = mv_info[leg_mv]
+                if leg["direction"] == "out" and not leg["is_fiat"] and not leg["is_stable"]:
+                    frontier.append(leg_mv)  # trace what was spent
+
+    permutas = []
+    for tx_id in related_tx:
+        legs = [mv_info[m] for m in tx_legs.get(tx_id, [])]
+        if not legs:
+            continue
+        when = legs[0]["when"]
+        permutas.append({
+            "fecha": when.isoformat(),
+            "tipo": legs[0]["type"],
+            "origen": legs[0]["source"],
+            "wallet": legs[0]["wallet"],
+            "tx_hash": legs[0]["tx_hash"],
+            "entradas": [
+                {"activo": l["symbol"], "cantidad": float(l["amount"]),
+                 "valor_eur": _eur(l["value_eur"]) if l["value_eur"] is not None else None}
+                for l in legs if l["direction"] == "in"
+            ],
+            "salidas": [
+                {"activo": l["symbol"], "cantidad": float(l["amount"]),
+                 "valor_eur": _eur(l["value_eur"]) if l["value_eur"] is not None else None}
+                for l in legs if l["direction"] in ("out", "fee")
+            ],
+        })
+    permutas.sort(key=lambda p: p["fecha"])
+    return {
+        "origen": source,
+        "num_permutas": len(permutas),
+        "permutas": permutas,
+    }
+
+
 def build_report(
     session: Session, year: int | None = None, source: str | None = None,
     until: "datetime | None" = None,

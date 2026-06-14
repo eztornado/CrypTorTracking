@@ -145,6 +145,53 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None) -> 
     return buf.getvalue()
 
 
+def render_lineage_pdf(lineage: dict) -> bytes:
+    """Chronological provenance: every permuta feeding the Binance-sold assets."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
+                            topMargin=16 * mm, bottomMargin=16 * mm,
+                            title="Lineaje de permutas")
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle("h1", parent=styles["Heading1"], fontSize=14, spaceAfter=8)
+    story = [
+        Paragraph("Lineaje FIFO de permutas — justificación de ingresos Binance", h1),
+        Paragraph(
+            f"{lineage['num_permutas']} permutas relacionadas, en orden cronológico "
+            "(origen en stablecoin/depósito → conversión final en Binance). Trazado "
+            "por FIFO desde las ventas liquidadas en Binance hacia atrás.",
+            styles["BodyText"]),
+        Spacer(1, 8),
+    ]
+
+    def _legs(legs):
+        return "\n".join(
+            f"{l['cantidad']:.4f}".rstrip("0").rstrip(".") + f" {l['activo']}"
+            + (f" ({l['valor_eur']:.2f}€)" if l.get("valor_eur") is not None else " (s/p)")
+            for l in legs
+        ) or "—"
+
+    data = [["Fecha", "Origen", "Wallet", "Sale", "Entra"]]
+    for p in lineage["permutas"]:
+        data.append([
+            p["fecha"][:10], p["origen"], (p["wallet"] or ""),
+            Paragraph(_legs(p["salidas"]).replace("\n", "<br/>"), styles["BodyText"]),
+            Paragraph(_legs(p["entradas"]).replace("\n", "<br/>"), styles["BodyText"]),
+        ])
+    t = Table(data, repeatRows=1, colWidths=[20 * mm, 16 * mm, 24 * mm, 60 * mm, 60 * mm])
+    t.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 7),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.whitesmoke]),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
+    story.append(t)
+    doc.build(story)
+    return buf.getvalue()
+
+
 def _kv_table(rows, *, bold_last=False, box=False) -> Table:
     t = Table(rows, colWidths=[120 * mm, 50 * mm])
     style = [
