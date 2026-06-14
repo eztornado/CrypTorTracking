@@ -458,7 +458,9 @@ def build_lineage(session: Session, wallet_id: int, year: int | None = None) -> 
         if mv_id in mv_info:
             related_tx.add(mv_info[mv_id]["tx_id"])
 
-    while frontier:
+    _CAP = 4000  # safety cap so a fungible (USDC) chain can't explode unbounded
+    capped = False
+    while frontier and not capped:
         sell_mv = frontier.pop()
         if sell_mv in visited:
             continue
@@ -469,10 +471,16 @@ def build_lineage(session: Session, wallet_id: int, year: int | None = None) -> 
                 continue
             tx_id = info["tx_id"]
             related_tx.add(tx_id)
+            if len(related_tx) >= _CAP:
+                capped = True
+                break
             for leg_mv in tx_legs.get(tx_id, ()):
                 leg = mv_info[leg_mv]
-                if leg["direction"] == "out" and not leg["is_fiat"] and not leg["is_stable"]:
-                    frontier.append(leg_mv)  # trace what was spent
+                # Trace what was spent back to its true value origin; stop only at
+                # fiat (EUR) — stablecoins are followed (you may have got the USDC
+                # by selling something), deposits/income are natural origins.
+                if leg["direction"] == "out" and not leg["is_fiat"]:
+                    frontier.append(leg_mv)
 
     permutas = []
     for tx_id in related_tx:
