@@ -55,10 +55,11 @@ export default function Reports() {
       <div className="card" style={{ borderColor: "var(--accent)" }}>
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div>
-            <strong>★ Informe completo de residencia en España</strong>
+            <strong>★ Informe de residencia (justificación Binance)</strong>
             <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-              Todas las disposiciones (permutas on-chain + Binance) hasta el último
-              movimiento de Binance. FIFO global, coste real, retiradas consumen lote.
+              Solo las ventas liquidadas en Binance (lo que debes justificar como
+              ingreso), con el coste rastreado a sus adquisiciones reales. Excluye
+              los trades on-chain no relacionados.
             </div>
           </div>
           <button className="btn" onClick={() => setShowResidency((v) => !v)}>

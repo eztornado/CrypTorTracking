@@ -23,47 +23,18 @@ def _scoped(session: Session, source: Optional[str], year: Optional[int], mode: 
 
 
 @router.get("/residency")
-def report_residency(
-    until: Optional[str] = None,
-    session: Session = Depends(get_session),
-) -> dict:
-    """All taxable disposals up to the residency cutoff (default: last Binance
-    movement). FIFO runs over full history; cost basis is intact."""
-    from datetime import datetime
-    from sqlmodel import func, select as _select
-    from ..models import Transaction
-
-    if until:
-        cutoff = datetime.fromisoformat(until)
-    else:
-        cutoff = session.exec(
-            _select(func.max(Transaction.datetime_utc)).where(Transaction.source == "binance")
-        ).one()
-    report = build_report(session, until=cutoff)
-    data = report_to_dict(report)
-    data["corte_residencia"] = cutoff.isoformat() if cutoff else None
-    return data
+def report_residency(session: Session = Depends(get_session)) -> dict:
+    """Spanish-residency justification: ONLY the disposals settled on Binance
+    (what must be justified as income), with cost basis traced to their real
+    on-chain acquisitions. Unrelated on-chain trades are excluded."""
+    report = build_traced_report(session, "binance")
+    return report_to_dict(report)
 
 
 @router.get("/residency/pdf")
-def report_residency_pdf(
-    until: Optional[str] = None,
-    session: Session = Depends(get_session),
-) -> Response:
-    from datetime import datetime
-    from sqlmodel import func, select as _select
-    from ..models import Transaction
-    from ..tax.service import build_balances
-
-    if until:
-        cutoff = datetime.fromisoformat(until)
-    else:
-        cutoff = session.exec(
-            _select(func.max(Transaction.datetime_utc)).where(Transaction.source == "binance")
-        ).one()
-    report = build_report(session, until=cutoff)
-    holdings = build_balances(session)
-    pdf = render_report_pdf(report, holdings=holdings[:40])
+def report_residency_pdf(session: Session = Depends(get_session)) -> Response:
+    report = build_traced_report(session, "binance")
+    pdf = render_report_pdf(report)
     return Response(
         content=pdf, media_type="application/pdf",
         headers={"Content-Disposition": 'attachment; filename="informe_residencia.pdf"'},
