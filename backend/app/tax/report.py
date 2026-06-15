@@ -213,44 +213,83 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
     return buf.getvalue()
 
 
+def _num2(value: float) -> str:
+    """Plain amount with Spanish thousands/decimal separators (no currency suffix)."""
+    return f"{value:,.2f}".replace(",", "·").replace(".", ",").replace("·", ".")
+
+
+def _qty(value: float) -> str:
+    return f"{value:.8f}".rstrip("0").rstrip(".")
+
+
+# CoinTracking-style disposal columns (section 1.1.1 of the reference report).
+_LINEAGE_COLS = [
+    "Cantidad", "F. adquisición", "F. venta", "Compra/Entrada el",
+    "Moneda", "Categoría", "Tipo", "Base coste", "Ingresos", "Bº/Pª",
+]
+_LINEAGE_WIDTHS = [24, 17, 17, 21, 14, 20, 15, 16, 16, 16]  # mm, ~176 total
+
+
 def _lineage_flowables(lineage: dict, styles, heading: str) -> list:
-    """Flowables for the permuta-provenance section (chronological: origin first)."""
+    """Permuta provenance as CoinTracking's per-asset disposal tables: every FIFO
+    disposal feeding the wallet, grouped by asset, with a per-asset subtotal."""
     h2 = ParagraphStyle("lh", parent=styles["Heading2"], fontSize=12, spaceBefore=10)
-    out = [
-        Paragraph(heading, h2),
-        Paragraph(
-            f"{lineage['num_permutas']} permutas relacionadas, en orden cronológico "
-            "(origen en depósito/fiat → conversión final). Trazado por FIFO desde las "
-            "ventas liquidadas hacia atrás, a través de stablecoins hasta el origen real.",
-            styles["BodyText"]),
-        Spacer(1, 6),
-    ]
+    asset_h = ParagraphStyle("la", parent=styles["BodyText"], fontSize=8,
+                             fontName="Helvetica-Bold", spaceBefore=8, spaceAfter=2)
+    cell = ParagraphStyle("lc", parent=styles["BodyText"], fontSize=6, leading=7)
 
-    def _legs(legs):
-        return "<br/>".join(
-            f"{l['cantidad']:.4f}".rstrip("0").rstrip(".") + f" {l['activo']}"
-            + (f" ({l['valor_eur']:.2f}€)" if l.get("valor_eur") is not None else " (s/p)")
-            for l in legs
-        ) or "—"
+    grupos = lineage.get("disposiciones_por_activo")
+    out = [Paragraph(heading, h2)]
 
-    data = [["Fecha", "Origen", "Wallet", "Sale", "Entra"]]
-    for p in lineage["permutas"]:
+    if not grupos:  # fallback: nothing traced
+        out.append(Paragraph(
+            f"{lineage.get('num_permutas', 0)} permutas relacionadas. Sin "
+            "disposiciones con coste trazable para mostrar.", styles["BodyText"]))
+        return out
+
+    n = sum(len(g["filas"]) for g in grupos)
+    out.append(Paragraph(
+        f"{n} disposiciones trazadas por FIFO desde las ventas liquidadas hacia "
+        "atrás, hasta el origen real de los fondos. Categoría de transacción: "
+        "Cripto → Cripto (permutas) y Cripto → Fiat (venta final).", styles["BodyText"]))
+    out.append(Spacer(1, 4))
+
+    for g in grupos:
+        s = g["suma"]
+        out.append(Paragraph(f"Activo: {g['activo']}", asset_h))
+        data = [_LINEAGE_COLS]
+        for f in g["filas"]:
+            data.append([
+                _qty(f["cantidad"]),
+                f["fecha_adquisicion"][:10] if f["fecha_adquisicion"] else "—",
+                f["fecha_venta"][:10],
+                Paragraph(f["compra_entrada"] or "—", cell),
+                f["moneda_compra"] or "—",
+                f["categoria"],
+                f["tipo"],
+                _num2(f["base_coste_eur"]),
+                _num2(f["ingresos_eur"]),
+                _num2(f["beneficio_eur"]),
+            ])
         data.append([
-            p["fecha"][:10], p["origen"], (p["wallet"] or ""),
-            Paragraph(_legs(p["salidas"]), styles["BodyText"]),
-            Paragraph(_legs(p["entradas"]), styles["BodyText"]),
+            "", "", "", "", "", "", "Suma:",
+            _num2(s["base_coste_eur"]), _num2(s["ingresos_eur"]), _num2(s["beneficio_eur"]),
         ])
-    t = Table(data, repeatRows=1, colWidths=[20 * mm, 16 * mm, 24 * mm, 60 * mm, 60 * mm])
-    t.setStyle(TableStyle([
-        ("FONTSIZE", (0, 0), (-1, -1), 7),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.whitesmoke]),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-    ]))
-    out.append(t)
+        t = Table(data, repeatRows=1, colWidths=[w * mm for w in _LINEAGE_WIDTHS])
+        t.setStyle(TableStyle([
+            ("FONTSIZE", (0, 0), (-1, -1), 6),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("ALIGN", (0, 0), (0, -1), "RIGHT"),
+            ("ALIGN", (7, 0), (-1, -1), "RIGHT"),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.grey),
+            ("LINEABOVE", (0, -1), (-1, -1), 0.5, colors.grey),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.whitesmoke]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ]))
+        out.append(t)
     return out
 
 

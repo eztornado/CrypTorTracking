@@ -311,6 +311,64 @@ def match_internal_transfers(events: list[LedgerEvent]) -> int:
     return matched
 
 
+# Same-wallet round-trip tolerances. A bot/DEX that sends a token out and gets
+# (almost) the same amount back within a short window is shuffling its OWN funds,
+# not acquiring/disposing. Tight window + amount tolerance so a genuine
+# "deposit, hold, withdraw later to sell" is never swept up.
+_ROUNDTRIP_WINDOW_S = 6 * 3600
+_ROUNDTRIP_TOL = Decimal("0.01")   # ≤1% amount difference still counts as the same coins
+
+
+def match_internal_roundtrips(events: list[LedgerEvent]) -> int:
+    """Neutralise WITHDRAWAL→DEPOSIT round-trips of the same token within the SAME
+    wallet (DEX/pool interactions, market-making bots).
+
+    Without this, every re-deposit creates a fresh cost lot at the market price of
+    that instant while the matching withdrawal removes an older lot with no gain —
+    so churning your own coins silently *resets* their cost basis. Pairing the two
+    legs and marking both internal keeps the original acquisition cost intact. This
+    never changes disposal proceeds (sales are untouched), only the cost basis that
+    flows to later real disposals.
+    """
+    deps: dict[tuple, list[LedgerEvent]] = defaultdict(list)
+    wds: dict[tuple, list[LedgerEvent]] = defaultdict(list)
+    for e in events:
+        if e.is_fiat or e.is_internal or e.amount <= 0:
+            continue
+        key = (e.wallet_id, e.symbol.upper())
+        if e.direction == Direction.IN and e.tx_type == TxType.DEPOSIT:
+            deps[key].append(e)
+        elif e.direction == Direction.OUT and e.tx_type == TxType.WITHDRAWAL:
+            wds[key].append(e)
+
+    matched = 0
+    for key, dep_list in deps.items():
+        send_list = wds.get(key)
+        if not send_list:
+            continue
+        send_list = sorted(send_list, key=lambda e: e.when)
+        used: set[int] = set()
+        for d in sorted(dep_list, key=lambda e: e.when):
+            best: LedgerEvent | None = None
+            best_dt: float | None = None
+            for w in send_list:
+                if id(w) in used or w.amount <= 0:
+                    continue
+                dt = abs((d.when - w.when).total_seconds())
+                if dt > _ROUNDTRIP_WINDOW_S:
+                    continue
+                if abs(d.amount - w.amount) / w.amount > _ROUNDTRIP_TOL:
+                    continue
+                if best is None or dt < best_dt:
+                    best, best_dt = w, dt
+            if best is not None:
+                d.is_internal = True
+                best.is_internal = True
+                used.add(id(best))
+                matched += 1
+    return matched
+
+
 def build_balances(session: Session, year: int | None = None) -> list[dict]:
     """Per-asset holdings at the end of ``year``.
 
@@ -410,6 +468,7 @@ def build_traced_report(
     """
     events = load_events(session)
     internal = match_internal_transfers(events)
+    match_internal_roundtrips(events)
     fifo: FifoResult = run_fifo(events)
     report = TaxReport(year=year or 0)
     report.internal_transfers_matched = internal
@@ -483,6 +542,7 @@ def build_lineage(session: Session, wallet_id: int, year: int | None = None) -> 
     """
     events = load_events(session)
     match_internal_transfers(events)
+    match_internal_roundtrips(events)
     fifo = run_fifo(events)
 
     sell_to_buys: dict[int, set[int]] = defaultdict(set)
@@ -569,11 +629,78 @@ def build_lineage(session: Session, wallet_id: int, year: int | None = None) -> 
             ],
         })
     permutas.sort(key=lambda p: p["fecha"])
+
+    # --- CoinTracking-style view: one row per FIFO disposal in the chain, grouped
+    #     by asset, with a per-asset subtotal (matches the 1.1.1 detail tables). ---
+    def _moneda_compra(buy_mv: int | None) -> str:
+        """Currency spent to acquire the lot = the OUT leg of its buy transaction."""
+        if buy_mv is None:
+            return ""
+        info = mv_info.get(buy_mv)
+        if not info:
+            return ""
+        for leg_mv in tx_legs.get(info["tx_id"], ()):
+            leg = mv_info[leg_mv]
+            if leg["direction"] in ("out", "fee") and leg["amount"] > 0:
+                return leg["symbol"]
+        return ""
+
+    def _categoria(sell_mv: int | None) -> str:
+        info = mv_info.get(sell_mv) if sell_mv else None
+        if info:
+            for leg_mv in tx_legs.get(info["tx_id"], ()):
+                leg = mv_info[leg_mv]
+                if leg["direction"] == "in" and leg["is_fiat"]:
+                    return "Cripto → Fiat"
+        return "Cripto → Cripto"
+
+    grouped: dict[str, dict] = {}
+    for r in fifo.disposals:
+        if r.sell_movement_id not in visited or r.category != "spot":
+            continue
+        info = mv_info.get(r.buy_movement_id) if r.buy_movement_id else None
+        g = grouped.setdefault(r.fifo_key, {
+            "activo": r.symbol, "filas": [],
+            "_c": ZERO, "_i": ZERO, "_b": ZERO,
+        })
+        g["filas"].append({
+            "cantidad": float(r.quantity),
+            "fecha_adquisicion": r.acquired_at.isoformat() if r.acquired_at else None,
+            "fecha_venta": r.sold_at.isoformat(),
+            "compra_entrada": (info["wallet"] if info else None) or r.buy_source or "—",
+            "moneda_compra": _moneda_compra(r.buy_movement_id),
+            "categoria": _categoria(r.sell_movement_id),
+            "tipo": "Operación",
+            "base_coste_eur": _eur(r.cost_basis_eur),
+            "ingresos_eur": _eur(r.proceeds_eur),
+            "beneficio_eur": _eur(r.gain_eur),
+            "sin_precio": r.needs_price,
+        })
+        g["_c"] += r.cost_basis_eur
+        g["_i"] += r.proceeds_eur
+        g["_b"] += r.gain_eur
+
+    disposiciones_por_activo = []
+    for key in sorted(grouped, key=lambda k: grouped[k]["activo"].upper()):
+        g = grouped[key]
+        g["filas"].sort(key=lambda f: (f["fecha_venta"], f["fecha_adquisicion"] or ""))
+        disposiciones_por_activo.append({
+            "activo": g["activo"],
+            "fifo_key": key,
+            "filas": g["filas"],
+            "suma": {
+                "base_coste_eur": _eur(g["_c"]),
+                "ingresos_eur": _eur(g["_i"]),
+                "beneficio_eur": _eur(g["_b"]),
+            },
+        })
+
     return {
         "wallet_id": wallet_id,
         "year": year,
         "num_permutas": len(permutas),
         "permutas": permutas,
+        "disposiciones_por_activo": disposiciones_por_activo,
     }
 
 
@@ -593,6 +720,7 @@ def build_report(
     if source:
         events = [e for e in events if e.source == source]
     internal = match_internal_transfers(events)
+    match_internal_roundtrips(events)
     fifo: FifoResult = run_fifo(events)
     report = TaxReport(year=year or 0)
     report.internal_transfers_matched = internal

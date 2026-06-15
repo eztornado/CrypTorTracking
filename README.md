@@ -1,77 +1,214 @@
 # CrypTorTracking
 
-Seguimiento local de carteras cripto y generación de informes fiscales españoles
-(criterio **FIFO global por activo**), inspirado funcionalmente en CoinTracking
-pero ejecutándose por completo en tu máquina.
+**Seguimiento de carteras cripto y generación de informes fiscales españoles
+(IRPF) con criterio FIFO, ejecutándose por completo en local.**
 
-## Estado actual
+CrypTorTracking sincroniza tus carteras on‑chain y tu actividad en Binance,
+normaliza todo en un libro contable único, calcula las ganancias y pérdidas
+patrimoniales con FIFO global por activo y genera informes listos para la
+declaración de la renta — sin enviar tus datos a ningún servicio externo más allá
+de las consultas de precios.
 
-**Núcleo fiscal — funcional y verificado:**
+Inspirado funcionalmente en CoinTracking, pero autoalojado: tu base de datos,
+tus claves y tus informes permanecen en tu máquina.
 
-- Importación del export XLSX de Binance (*user operation detail*).
-- Modelo de datos canónico: `Transaction → Movement (IN/OUT/FEE)` con decimales
-  exactos (sin pérdida de precisión).
-- Motor **FIFO global por activo** (permuta cripto-cripto = disposición).
-- Valoración histórica en EUR vía **DefiLlama** + tipo de cambio **ECB**
-  (Frankfurter), con caché en SQLite y **edición/override manual**.
-- Informe fiscal en **JSON y PDF** con la estructura de CoinTracking
-  (ganancias de capital, ingresos generales, detalle por activo).
-- Balances de cartera **por año** (lotes FIFO abiertos).
-- API REST para wallets, transacciones, balances, precios e informes.
+---
 
-**Conectores on-chain:**
+## Características
 
-- **EVM** (BSC/BASE/LINEA vía Etherscan v2; HYPE configurable) — validado en vivo
-  (14k transferencias → 5.560 tx, swaps DeFi detectados como TRADE).
-- **Sui** (RPC público) — validado en vivo (SUI/USDC/CETUS/LOFI…).
-- **Solana** (Helius) — integrado; requiere `HELIUS_API_KEY` (free) para sincronizar.
-- Agrupación por tx hash que detecta swaps, depósitos, retiradas y comisiones.
+- **Sincronización multicadena.** Una sola dirección EVM escanea automáticamente
+  todas las redes EVM; soporte para Solana, Sui y Hedera.
+- **Importación de Binance.** Carga el export *user operation detail* (`.xlsx`):
+  depósitos, conversiones y retiradas.
+- **Sincronización en segundo plano** con commits incrementales y progreso en vivo
+  (preparada para históricos de decenas de miles de transacciones).
+- **Motor FIFO global por activo**, conforme al criterio español:
+  - La permuta cripto‑cripto es una disposición valorada a precio de mercado.
+  - Emparejado de transferencias internas entre carteras propias (no tributan).
+  - Las salidas DeFi (liquidez, contratos) consumen lote sin inventar ganancia.
+  - Decimales exactos (sin pérdida de precisión por coma flotante).
+- **Valoración histórica en EUR** con fuentes en cascada y caché local:
+  CoinGecko Pro → DefiLlama → GeckoTerminal, más override manual.
+- **Dos tipos de informe:**
+  1. **Anual IRPF** de todas las cuentas para un ejercicio.
+  2. **Por cartera de origen** (una wallet, un año): totales fiscales con coste
+     trazado y **lineaje recursivo de permutas** hasta su origen de valor.
+- **Guía para la declaración de la renta:** ganancias/pérdidas separadas (al
+  contado, regalos, NFTs, márgenes/derivados/futuros), resumen agrupado por activo
+  (cuadrado) y referencia de casillas del IRPF.
+- **Salida en PDF y JSON**, con leyenda de carteras (nombre, red y dirección).
+- **Interfaz web** para carteras, transacciones, balances por año, importación e
+  informes.
 
-**Frontend React** (Vite+TS): Resumen, Wallets, Transacciones (con edición manual
-de valoración), Balances por año, Informes (resumen + detalle + PDF), Importar.
+---
 
-**Pendiente:** conector Hedera (aplazado), precios a escala para memecoins
-(añadir GeckoTerminal a DefiLlama), y explorador para HyperEVM (HYPE).
+## Arquitectura
 
-## Arrancar el frontend
+| Capa | Tecnología |
+|------|------------|
+| Backend | Python 3.14 · FastAPI · SQLModel · SQLite · httpx · reportlab |
+| Frontend | React 18 · Vite · TypeScript · TanStack Query |
+| Almacenamiento | SQLite local (`backend/data/cryptor.db`) |
 
-```bash
-cd frontend
-pnpm install
-pnpm dev   # http://localhost:5173 (proxy /api -> backend en :8000)
+El núcleo es un **modelo de datos canónico** (`Transaction → Movement`) en el que
+aterrizan todos los orígenes de datos. Cada conector de cadena solo debe producir
+transferencias normalizadas; el motor FIFO y los informes leen exclusivamente de
+ese modelo.
+
+```
+backend/app/
+├── models.py        Modelo canónico (Transaction, Movement, Asset, Wallet, precios)
+├── config.py        Configuración (.env)
+├── db.py            Motor SQLite y migraciones
+├── chains/          Conectores por red (evm, ankr, solana, sui, hedera) + sync
+├── ingest/          Importadores externos (binance)
+├── pricing/         Valoración en EUR (proveedores en cascada + caché)
+├── tax/             Motor FIFO, servicio de informes y render de PDF
+└── api/             Endpoints FastAPI (wallets, transactions, prices, reports…)
+
+frontend/src/
+├── api.ts           Cliente tipado del backend
+├── pages/           Dashboard, Wallets, Transactions, Balances, Reports, Import
+└── App.tsx          Enrutado e interfaz
 ```
 
-## Stack
+---
 
-- **Backend:** Python 3.14 · FastAPI · SQLModel · SQLite · httpx · reportlab
-- **Frontend:** React + Vite + TypeScript (en construcción)
+## Redes y proveedores de datos
 
-## Arrancar el backend
+| Red | Proveedor | Clave necesaria |
+|-----|-----------|-----------------|
+| Ethereum, Linea, Arbitrum, Polygon | Etherscan v2 | Etherscan (gratis) |
+| Base, Optimism | Blockscout | — |
+| Avalanche (AVAX) | Routescan | — |
+| BSC | Ankr Advanced API | Ankr (gratis) |
+| Solana | Helius | Helius (gratis) |
+| Sui | Fullnode RPC público | — |
+| Hedera | Mirror node público | — |
+| Precios EUR | CoinGecko Pro · DefiLlama · GeckoTerminal | CoinGecko Pro (recomendada) |
+
+Todas las claves son opcionales para el núcleo fiscal; cada una habilita la red o
+fuente correspondiente.
+
+---
+
+## Requisitos
+
+- Python 3.12+ (probado en 3.14)
+- Node.js 20+ y `pnpm`
+
+## Instalación y despliegue
+
+### Backend
 
 ```bash
 cd backend
 python3 -m venv ../.venv
 ../.venv/bin/pip install -r requirements.txt
+cp .env.example .env          # rellena las claves que tengas (ver abajo)
 ../.venv/bin/uvicorn app.main:app --reload --port 8000
 ```
 
-API en `http://localhost:8000` · documentación en `http://localhost:8000/docs`.
+API en `http://localhost:8000` · documentación interactiva en `/docs`.
 
-### Flujo típico
+### Frontend
 
-1. `POST /api/imports/binance` — sube el `.xlsx` de Binance.
-2. `POST /api/prices/resolve` — rellena valoraciones EUR automáticamente.
-3. `GET  /api/prices/missing` — revisa lo que no se pudo valorar…
-4. `POST /api/prices/override` — …y corrígelo manualmente.
-5. `GET  /api/reports/2025` y `GET /api/reports/2025/pdf` — informe del ejercicio.
-6. `GET  /api/balances?year=2025` — tenencias y coste base a fin de año.
+```bash
+cd frontend
+pnpm install
+pnpm dev                      # http://localhost:5173
+```
+
+El servidor de desarrollo hace proxy de `/api` al backend en el puerto 8000.
+
+### Producción
+
+```bash
+cd frontend && pnpm build     # genera frontend/dist (estáticos)
+```
+
+Sirve `frontend/dist` con cualquier servidor estático y ejecuta el backend con
+`uvicorn` (sin `--reload`) detrás de un proxy inverso.
+
+---
 
 ## Configuración
 
-Copia `backend/.env.example` a `backend/.env` y rellena las claves que tengas
-(todas opcionales para el núcleo fiscal; necesarias para sincronizar cadenas).
+Copia `backend/.env.example` a `backend/.env` y rellena lo que proceda:
+
+```env
+ETHERSCAN_API_KEY=      # Etherscan v2 (ETH, Linea, Arbitrum, Polygon)
+ANKR_API_KEY=           # BSC (Etherscan no la cubre en plan gratuito)
+HELIUS_API_KEY=         # Solana
+COINGECKO_API_KEY=      # CoinGecko Pro: precios EUR históricos sin límite de fecha
+# SUI_RPC_URL, HEDERA_MIRROR_BASE tienen valores públicos por defecto
+```
+
+Cómo obtener cada clave: Etherscan (`etherscan.io/apis`), Ankr (`ankr.com`),
+Helius (`helius.dev`), CoinGecko Pro (`coingecko.com/api`).
+
+---
+
+## Uso
+
+1. **Añade tus carteras** en la pestaña *Wallets* (una dirección EVM cubre todas
+   las redes EVM) e **importa el `.xlsx` de Binance** en *Importar*.
+2. **Sincroniza** cada cartera. El progreso se actualiza en vivo.
+3. **Resolver precios** valora en EUR los movimientos automáticamente; lo que no
+   se encuentre puede corregirse a mano en *Transacciones*.
+4. **Informes:**
+   - *Anual IRPF*: elige el ejercicio → ganancias de capital, ingresos y detalle.
+   - *Por origen*: elige cartera + ejercicio → totales fiscales, lineaje de
+     permutas y guía de la renta. Descarga el PDF completo.
+
+### Endpoints principales
+
+```
+POST /api/imports/binance                 Importar export de Binance
+POST /api/wallets/{id}/sync               Sincronizar (segundo plano)
+POST /api/prices/resolve                  Valorar movimientos pendientes
+GET  /api/reports/{year}[/pdf]            Informe anual (todas las cuentas)
+GET  /api/reports/by-wallet/{id}[/pdf]    Informe por cartera (?year=)
+GET  /api/reports/by-wallet/{id}/lineage  Lineaje de permutas hasta el origen
+GET  /api/balances?year=                  Tenencias y coste base por año
+```
+
+---
+
+## Metodología fiscal
+
+- **FIFO global por activo**: todas las unidades de un mismo activo forman un único
+  pool, ordenado cronológicamente; cada disposición consume los lotes más antiguos.
+- **Permutas**: cada intercambio cripto‑cripto se trata como transmisión, valorada
+  a precio de mercado en EUR en su fecha.
+- **Base imponible del ahorro**: las ganancias/pérdidas patrimoniales se integran
+  ahí (IRPF, Modelo 100). El informe incluye una guía con la separación por
+  categorías y la referencia a las casillas del ejercicio.
+
+---
 
 ## Privacidad
 
-Todo es local. El `.gitignore` excluye la base de datos, el `.env` y los
-ficheros de ejemplo personales (`*.xlsx`, `*.pdf`) para que nunca se suban.
+Toda la información se almacena y procesa en local. El `.gitignore` excluye la
+base de datos, el archivo `.env` y los ficheros personales (`*.xlsx`, `*.pdf`)
+para que nunca se publiquen. Las únicas conexiones salientes son las consultas a
+los proveedores de datos de cadena y de precios.
+
+---
+
+## Limitaciones y aviso legal
+
+- Algunos tokens de muy baja liquidez (memecoins exclusivos de DEX y antiguos)
+  pueden no tener precio histórico en ninguna fuente gratuita; esos movimientos se
+  marcan como pendientes de valoración y pueden completarse manualmente.
+- El emparejado de transferencias internas y la traza de procedencia son
+  heurísticos; conviene revisarlos en escenarios DeFi complejos.
+- **CrypTorTracking no es asesoramiento fiscal.** Es una herramienta de cálculo y
+  organización de datos. Verifica siempre los resultados y la numeración de
+  casillas vigente con un asesor profesional antes de presentar tu declaración.
+
+---
+
+## Licencia
+
+Uso personal. Define aquí la licencia que prefieras antes de distribuir.
