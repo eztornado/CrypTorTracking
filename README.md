@@ -18,8 +18,9 @@ tus claves y tus informes permanecen en tu máquina.
 
 - **Sincronización multicadena.** Una sola dirección EVM escanea automáticamente
   todas las redes EVM; soporte para Solana, Sui y Hedera.
-- **Importación de Binance.** Carga el export *user operation detail* (`.xlsx`):
-  depósitos, conversiones y retiradas.
+- **Importación de Binance idempotente.** Carga el export *user operation detail*
+  (`.xlsx`): depósitos, conversiones, trades, comisiones y retiradas. Reimportar
+  el mismo fichero no duplica operaciones y adopta/corrige las filas antiguas.
 - **Sincronización en segundo plano** con commits incrementales y progreso en vivo
   (preparada para históricos de decenas de miles de transacciones).
 - **Motor FIFO global por activo**, conforme al criterio español:
@@ -179,11 +180,52 @@ GET  /api/balances?year=                  Tenencias y coste base por año
 
 - **FIFO global por activo**: todas las unidades de un mismo activo forman un único
   pool, ordenado cronológicamente; cada disposición consume los lotes más antiguos.
+  El orden es determinista: a igual instante se procesan primero las adquisiciones
+  y después las disposiciones, con el id de movimiento como desempate.
 - **Permutas**: cada intercambio cripto‑cripto se trata como transmisión, valorada
-  a precio de mercado en EUR en su fecha.
+  a precio de mercado en EUR en su fecha. Las dos patas principales de un trade
+  comparten un único valor EUR; las comisiones se valoran al precio unitario del
+  activo en ese mismo trade (no al importe total de la operación).
+- **Totales completos vs. provisionales**: el total principal solo suma
+  operaciones con valor de venta **y** coste de adquisición conocidos. Las
+  operaciones incompletas no se valoran como 0 €: se muestran aparte, con su
+  resultado provisional, para no inventar ganancias o pérdidas. Si hay alguna,
+  el informe avisa de que la cifra todavía no es definitiva.
+- **Coste base de tenencias**: la cantidad del balance es la suma del libro
+  (entradas − salidas), mientras que el coste base sale de los **lotes FIFO
+  abiertos**. Ambas vistas se concilian y se avisa de saldos negativos, cantidades
+  sin lote, lotes sin cantidad o costes sin valorar.
+- **Salidas no fiscales**: retiradas y salidas DeFi consumen lote sin generar
+  ganancia, pero se cuantifica el coste base consumido y se avisa de las salidas
+  sin lote de origen (coste desconocido, no 0 €).
+- **Importación de Binance idempotente**: cada operación recibe un
+  `external_id` determinista; reimportar el mismo export no duplica nada. Las
+  filas creadas por versiones anteriores se **adoptan** por fecha y firma de
+  patas, y se corrigen en el sitio (incluida la antigua valoración errónea de
+  comisiones). Solo los créditos positivos de staking/earn son ingresos; las
+  suscripciones negativas son traspasos neutros.
 - **Base imponible del ahorro**: las ganancias/pérdidas patrimoniales se integran
   ahí (IRPF, Modelo 100). El informe incluye una guía con la separación por
   categorías y la referencia a las casillas del ejercicio.
+- **Redondeo**: los importes monetarios se redondean a céntimos con
+  `ROUND_HALF_UP` (no al par más cercano de coma flotante).
+
+---
+
+## Pruebas
+
+El backend incluye una suite de `pytest` que cubre FIFO, integridad del informe,
+balances, importación de Binance e idempotencia:
+
+```bash
+cd backend
+python3 -m venv ../.venv
+../.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+../.venv/bin/pytest -q
+```
+
+El workflow `.github/workflows/tests.yml` ejecuta la suite en cada push y pull
+request.
 
 ---
 

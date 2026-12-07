@@ -25,27 +25,37 @@ export default function Balances() {
         </div>
       </div>
 
+      {(bal.data?.warnings?.length ?? 0) > 0 && (
+        <div className="warn">
+          {bal.data!.warnings.slice(0, 8).map((w, i) => <div key={i}>⚠ {w}</div>)}
+          {bal.data!.warnings.length > 8 && <div>… y {bal.data!.warnings.length - 8} avisos más.</div>}
+        </div>
+      )}
+
       <div className="card" style={{ padding: 0 }}>
         <table>
           <thead>
             <tr>
               <th>Activo</th><th className="num">Cantidad</th>
               <th className="num">Coste medio</th><th className="num">Coste base (EUR)</th>
-              <th className="num">Precio cubierto</th>
+              <th className="num">Coste cubierto</th>
             </tr>
           </thead>
           <tbody>
-            {(bal.data?.holdings ?? []).map((h) => (
+            {(bal.data?.holdings ?? []).map((h) => {
+              const coverage = h.cobertura_coste ?? h.cobertura_precio ?? 0;
+              return (
               <tr key={h.fifo_key}>
                 <td><strong>{h.activo}</strong></td>
                 <td className="num mono">{num(h.cantidad)}</td>
-                <td className="num">{h.cobertura_precio > 0 ? eur(h.coste_medio_eur) : "—"}</td>
-                <td className="num">{h.cobertura_precio > 0 ? eur(h.coste_base_eur) : "—"}</td>
-                <td className="num" style={{ color: h.cobertura_precio >= 1 ? "var(--green)" : h.cobertura_precio > 0 ? "var(--amber)" : "var(--muted)" }}>
-                  {Math.round(h.cobertura_precio * 100)}%
+                <td className="num">{coverage > 0 ? eur(h.coste_medio_eur) : "—"}</td>
+                <td className="num">{coverage > 0 ? eur(h.coste_base_eur) : "—"}</td>
+                <td className="num" style={{ color: coverage >= 1 ? "var(--green)" : coverage > 0 ? "var(--amber)" : "var(--muted)" }}>
+                  {Math.round(coverage * 100)}%
                 </td>
               </tr>
-            ))}
+              );
+            })}
             {bal.data?.holdings.length === 0 && (
               <tr><td colSpan={5} className="empty">Sin tenencias a fin de {year}.</td></tr>
             )}

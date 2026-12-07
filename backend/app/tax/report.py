@@ -85,6 +85,21 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
          _money(_eur(report.capital_gains_total))],
     ], bold_last=True, box=True))
 
+    if report.incomplete_disposals:
+        story.append(Paragraph(
+            "1.3. Operaciones pendientes de valorar (NO incluidas en el total)",
+            normal,
+        ))
+        story.append(_kv_table([
+            ["Operaciones incompletas", str(len(report.incomplete_disposals))],
+            ["Precio de venta (estimación provisional)",
+             _money(_eur(report.complete_proceeds_eur + report.provisional.proceeds_eur))],
+            ["Coste de adquisición (estimación provisional)",
+             _money(_eur(report.complete_cost_eur + report.provisional.cost_eur))],
+            ["Resultado (estimación provisional)",
+             _money(_eur(report.capital_gains_provisional))],
+        ], bold_last=True))
+
     # --- 2. Ingresos generales --------------------------------------------- #
     story.append(Paragraph("2. Ingresos generales", h2))
     income_rows = [
@@ -114,6 +129,7 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
         data = [["Cantidad", "F. adquisición", "Wallet origen", "F. venta", "Base coste",
                  "Ingresos", "Bº/Pª"]]
         for r in d.rows:
+            gain = _money(_eur(r.gain_eur)) + (" *" if r.needs_price else "")
             data.append([
                 f"{r.quantity:.6f}".rstrip("0").rstrip("."),
                 r.acquired_at.strftime("%d.%m.%Y") if r.acquired_at else "—",
@@ -121,11 +137,18 @@ def render_report_pdf(report: TaxReport, holdings: list[dict] | None = None,
                 r.sold_at.strftime("%d.%m.%Y"),
                 _money(_eur(r.cost_basis_eur)),
                 _money(_eur(r.proceeds_eur)),
-                _money(_eur(r.gain_eur)),
+                gain,
             ])
         data.append(["", "", "", "Suma:", _money(_eur(d.cost_eur)),
                      _money(_eur(d.proceeds_eur)), _money(_eur(d.gain_eur))])
         story.append(_detail_table(data))
+
+    if any(r.needs_price for d in report.details for r in d.rows):
+        story.append(Paragraph(
+            "* Operación incompleta: falta el precio de venta o el coste de "
+            "adquisición. Se muestra en el detalle pero no suma en los totales.",
+            normal,
+        ))
 
     if holdings:
         story.append(Spacer(1, 12))

@@ -42,6 +42,8 @@ export default function ImportPage() {
               <tr><td>Transacciones</td><td className="num">{result.transactions}</td></tr>
               <tr><td>Movimientos</td><td className="num">{result.movements}</td></tr>
               <tr><td>Pendientes de precio</td><td className="num">{result.needs_price}</td></tr>
+              <tr><td>Ya existentes (omitidas)</td><td className="num">{result.skipped_existing ?? 0}</td></tr>
+              <tr><td>Legacy adoptadas</td><td className="num">{result.adopted_legacy ?? 0}</td></tr>
             </tbody>
           </table>
           {result.warnings?.length > 0 && (

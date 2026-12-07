@@ -48,7 +48,17 @@ export interface Balance {
   cantidad: number;
   coste_base_eur: number;
   coste_medio_eur: number;
+  cobertura_coste: number;
+  /** @deprecated alias of cobertura_coste kept for older responses */
   cobertura_precio: number;
+}
+
+export interface BalanceResponse {
+  year: number | null;
+  holdings: Balance[];
+  warnings: string[];
+  total_coste_base_eur: number;
+  num_activos: number;
 }
 
 export interface ReportDetailRow {
@@ -62,6 +72,24 @@ export interface ReportDetailRow {
   beneficio_eur: number;
   categoria: string;
   sin_precio: boolean;
+  sin_precio_venta?: boolean;
+  sin_coste_adquisicion?: boolean;
+  completa?: boolean;
+}
+
+export interface IncompleteOperation {
+  activo: string;
+  fifo_key: string;
+  cantidad: number;
+  fecha_adquisicion: string | null;
+  fecha_venta: string;
+  motivo: string;
+  base_coste_eur: number;
+  ingresos_eur: number;
+  beneficio_provisional_eur: number;
+  movimiento_compra_id: number | null;
+  movimiento_venta_id: number | null;
+  wallet_venta_id: number | null;
 }
 
 export interface Report {
@@ -70,8 +98,16 @@ export interface Report {
     ganancias_capital: {
       al_contado: { precio_venta: number; coste_adquisicion: number; ganancia: number };
       regalos_enviados: { precio_venta: number; coste_adquisicion: number; ganancia: number };
+      nfts?: { precio_venta: number; coste_adquisicion: number; ganancia: number };
       total: number;
       nota: string;
+      provisional?: {
+        precio_venta: number;
+        coste_adquisicion: number;
+        ganancia: number;
+        operaciones_incompletas: number;
+        nota: string;
+      };
     };
     ingresos_generales: Record<string, number>;
     ingresos_no_imponibles: number;
@@ -91,9 +127,10 @@ export interface Report {
     ganancias_patrimoniales: {
       al_contado: number; regalos_enviados: number; nfts: number;
       margenes_derivados_futuros: number; total_base_ahorro: number;
+      total_provisional?: number; operaciones_incompletas?: number;
     };
     resumen_por_activo: Array<{
-      activo: string; cantidad: number; primera_compra: string | null;
+      activo: string; fifo_key?: string; cantidad: number; primera_compra: string | null;
       ultima_venta: string | null; precio_medio_compra_eur: number;
       precio_medio_venta_eur: number; coste_total_eur: number;
       ingresos_total_eur: number; resultado_eur: number;
@@ -112,6 +149,20 @@ export interface Report {
     tx_hash: string | null;
   }>;
   disposiciones_sin_adquisicion?: Array<{ activo: string; cantidad_sin_origen: number }>;
+  operaciones_sin_valorar?: IncompleteOperation[];
+  salidas_sin_emparejar?: Array<{
+    activo: string;
+    fifo_key: string;
+    cantidad: number;
+    cantidad_sin_lote: number;
+    fecha: string;
+    coste_base_eur: number;
+    origen: string;
+    movimiento_id: number | null;
+    wallet_id: number | null;
+  }>;
+  reconciliacion?: string[];
+  metodologia?: string;
 }
 
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -154,9 +205,7 @@ export const api = {
     }),
 
   balances: (year?: number) =>
-    http<{ year: number | null; holdings: Balance[]; total_coste_base_eur: number; num_activos: number }>(
-      `/api/balances${year ? `?year=${year}` : ""}`,
-    ),
+    http<BalanceResponse>(`/api/balances${year ? `?year=${year}` : ""}`),
 
   report: (year: number) => http<Report>(`/api/reports/${year}`),
   reportPdfUrl: (year: number) => `/api/reports/${year}/pdf`,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -208,22 +208,41 @@ def fetch_coingecko_history_eur(
     return None
 
 
-_FX_CACHE: dict[date, Decimal] = {}
+_FX_CACHE: dict[tuple[str, date], Decimal] = {}
+
+
+def fetch_fiat_to_eur(
+    symbol: str, day: date, client: httpx.Client
+) -> Optional[Decimal]:
+    """EUR per 1 unit of ``symbol`` on ``day`` (ECB rates via Frankfurter).
+
+    Weekend/holiday dates have no ECB fixing, so we walk back up to four days
+    and reuse the last published rate. Returning ``None`` here used to make
+    USD/GBP legs unvalued and silently broke trade valuations.
+    """
+    symbol = symbol.upper()
+    if symbol == "EUR":
+        return Decimal("1")
+    key = (symbol, day)
+    if key in _FX_CACHE:
+        return _FX_CACHE[key]
+    for offset in range(5):
+        d = day - timedelta(days=offset)
+        url = f"{settings.fx_base}/{d.isoformat()}"
+        try:
+            resp = client.get(url, params={"base": symbol, "symbols": "EUR"})
+            if resp.status_code != 200:
+                continue
+            rate = resp.json().get("rates", {}).get("EUR")
+            if rate is not None:
+                val = Decimal(str(rate))
+                _FX_CACHE[key] = val
+                return val
+        except (httpx.HTTPError, ValueError, KeyError):
+            continue
+    return None
 
 
 def fetch_usd_to_eur(day: date, client: httpx.Client) -> Optional[Decimal]:
     """EUR per 1 USD on the given day (ECB rates via Frankfurter)."""
-    if day in _FX_CACHE:
-        return _FX_CACHE[day]
-    url = f"{settings.fx_base}/{day.isoformat()}"
-    try:
-        resp = client.get(url, params={"base": "USD", "symbols": "EUR"})
-        resp.raise_for_status()
-        rate = resp.json().get("rates", {}).get("EUR")
-        if rate is not None:
-            val = Decimal(str(rate))
-            _FX_CACHE[day] = val
-            return val
-    except (httpx.HTTPError, ValueError, KeyError):
-        return None
-    return None
+    return fetch_fiat_to_eur("USD", day, client)
