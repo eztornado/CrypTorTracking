@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from app.assets import get_or_create_asset
 from app.ingest.binance import (
     BinanceRow,
+    _purge_unmatched,
     get_or_create_binance_wallet,
     import_binance_rows,
 )
@@ -108,6 +109,23 @@ def test_convert_pairs_debit_first_and_sets_eur_value(session: Session) -> None:
     assert by_symbol["BTC"][0].value_eur == Decimal("100")
 
 
+def test_eur_fee_only_is_not_used_as_trade_value(session: Session) -> None:
+    when = dt(2024, 1, 1)
+    rows = [
+        row(when, "Transaction Buy", "BTC", "0.001"),
+        row(when, "Transaction Sold", "ETH", "-0.01"),
+        row(when, "Transaction Fee", "EUR", "-0.5"),
+    ]
+    result = import_binance_rows(session, rows)
+    assert result.transactions == 1
+
+    by_symbol = movements_by_symbol(session)
+    # The EUR fee has its own value, but it must not become the trade value.
+    assert by_symbol["EUR"][0].value_eur == Decimal("0.5")
+    assert by_symbol["BTC"][0].needs_price is True
+    assert by_symbol["ETH"][0].needs_price is True
+
+
 def _add_legacy_tx(
     session: Session,
     when: datetime,
@@ -199,3 +217,16 @@ def test_reimport_adopts_legacy_single_row(session: Session) -> None:
     assert result.transactions == 0
     assert result.adopted_legacy == 1
     assert len(session.exec(select(Transaction)).all()) == 1
+
+
+def test_purge_unmatched_removes_orphan_legacy_movements(session: Session) -> None:
+    _add_legacy_tx(
+        session, dt(2024, 1, 1), TxType.DEPOSIT, None,
+        [("BTC", Direction.IN, "1", "10000")],
+    )
+    orphan = session.exec(select(Movement)).first()
+
+    _purge_unmatched(session, [orphan])
+    session.commit()
+
+    assert session.exec(select(Movement)).first() is None

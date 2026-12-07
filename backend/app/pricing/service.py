@@ -74,6 +74,15 @@ def resolve_price_eur(
         symbol = asset.symbol.upper()
         if symbol == "EUR":
             return Decimal("1"), "fiat"
+        # Manual overrides are sacred for fiat too: the user may need to correct
+        # a specific ECB fixing (weekend, holiday, or a different rate source).
+        override = session.exec(
+            select(PriceOverride).where(
+                PriceOverride.asset_id == asset.id, PriceOverride.day == day
+            )
+        ).first()
+        if override:
+            return override.price_eur, "manual"
         fx = fetch_fiat_to_eur(symbol, day, client)
         if fx is None:
             return None, "fx-missing"

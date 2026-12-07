@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from ..models import Asset, Direction, Movement, Transaction, TxType, Wallet
@@ -460,6 +461,41 @@ def match_internal_roundtrips(events: list[LedgerEvent]) -> int:
     return matched
 
 
+_BALANCE_CACHE: dict[tuple, dict] = {}
+_BALANCE_CACHE_MAX = 16
+
+
+def clear_balance_cache() -> None:
+    """Drop cached balances (e.g. after re-pooling assets outside the API)."""
+    _BALANCE_CACHE.clear()
+
+
+def _balance_fingerprint(session: Session) -> tuple:
+    """Cheap data version for the balances cache.
+
+    It changes when rows are added/removed or a EUR value is edited (pricing,
+    manual overrides, imports). Transaction types and asset pool keys are
+    immutable through the API; if they are edited directly in SQLite, restart
+    the process (or call ``_BALANCE_CACHE.clear()``).
+    """
+    movements = session.exec(select(
+        func.count(Movement.id),
+        func.coalesce(func.max(Movement.id), 0),
+        func.coalesce(func.sum(Movement.amount), 0),
+        func.coalesce(func.sum(Movement.value_eur), 0),
+    )).one()
+    transactions = session.exec(select(
+        func.count(Transaction.id),
+        func.coalesce(func.max(Transaction.id), 0),
+    )).one()
+    assets = session.exec(select(
+        func.count(Asset.id),
+        func.coalesce(func.sum(func.length(Asset.fifo_key)), 0),
+        func.coalesce(func.sum(func.length(Asset.symbol)), 0),
+    )).one()
+    return tuple(movements) + tuple(transactions) + tuple(assets)
+
+
 def build_balances(session: Session, year: int | None = None) -> dict:
     """Per-asset holdings at the end of ``year`` with FIFO remaining cost basis.
 
@@ -474,6 +510,11 @@ def build_balances(session: Session, year: int | None = None) -> dict:
     negative balances, quantities without a FIFO lot, FIFO lots without ledger
     quantity (e.g. an unrecorded bridge fee), or lots missing a price.
     """
+    cache_key = (session.get_bind(), year, _balance_fingerprint(session))
+    cached = _BALANCE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     events = load_events(session)
     if year is not None:
         events = [e for e in events if e.when.year <= year]
@@ -566,12 +607,16 @@ def build_balances(session: Session, year: int | None = None) -> dict:
         total_cost += cost
 
     out.sort(key=lambda d: -d["coste_base_eur"])
-    return {
+    data = {
         "holdings": out,
         "warnings": warnings,
         "total_coste_base_eur": _eur(total_cost),
         "num_activos": len(out),
     }
+    if len(_BALANCE_CACHE) >= _BALANCE_CACHE_MAX:
+        _BALANCE_CACHE.clear()
+    _BALANCE_CACHE[cache_key] = data
+    return data
 
 
 def _wallet_by_movement(session: Session, ids: set[int]) -> dict[int, str]:

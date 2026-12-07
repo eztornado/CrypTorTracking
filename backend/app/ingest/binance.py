@@ -151,6 +151,14 @@ class ImportResult:
             self.warnings = []
 
 
+@dataclass
+class _ImportCache:
+    """In-memory lookups so one import does not query per transaction."""
+    external_ids: set[str]
+    legacy_by_key: dict[tuple, list[Transaction]]
+    movements_by_tx: dict[int, list[Movement]]
+
+
 def get_or_create_binance_wallet(session: Session) -> Wallet:
     w = session.exec(
         select(Wallet).where(Wallet.chain == Chain.BINANCE)
@@ -187,10 +195,11 @@ def _tx_external_id(prefix: str, rows: list[BinanceRow], uids: dict[int, str]) -
     return f"binance:{prefix}:{digest}"
 
 
-def _tx_exists(session: Session, external_id: str) -> bool:
-    return session.exec(
-        select(Transaction.id).where(Transaction.external_id == external_id)
-    ).first() is not None
+def _naive_utc(value: datetime) -> datetime:
+    """Normalise datetimes for dict keys (SQLite returns naive UTC values)."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _row_direction(row: BinanceRow) -> Direction:
@@ -206,45 +215,47 @@ def _expected_signature(legs: list[BinanceRow]) -> list[tuple]:
     )
 
 
-def _movement_signature(session: Session, tx_id: int) -> list[tuple]:
-    rows = session.exec(
-        select(Movement, Asset)
-        .join(Asset, Movement.asset_id == Asset.id)
-        .where(Movement.transaction_id == tx_id)
-    ).all()
-    return sorted(
-        (normalize_symbol(asset.symbol), mv.direction.value, mv.amount)
-        for mv, asset in rows
-    )
-
-
-def _find_legacy_tx(
-    session: Session,
-    wallet: Wallet,
-    ts: datetime,
-    legs: list[BinanceRow],
-) -> Transaction | None:
-    """Find a transaction created by an older importer (no deterministic id).
+def _build_import_cache(session: Session, wallet: Wallet) -> _ImportCache:
+    """Preload ids and legacy candidates once per import (not per transaction).
 
     Old Binance imports used ``external_id=None`` for spot/single rows and a
-    timestamp-based id for converts. Without this adoption, re-importing the same
-    export would duplicate every one of those operations. We only adopt rows whose
-    timestamp and exact leg signature match, so unrelated transactions are safe.
+    timestamp-based id for converts. Without adoption, re-importing the same
+    export would duplicate every one of those operations. Matching is done in
+    memory by timestamp + exact leg signature.
     """
-    expected = _expected_signature(legs)
-    candidates = session.exec(
+    external_ids = set(session.exec(
+        select(Transaction.external_id).where(Transaction.external_id.is_not(None))
+    ).all())
+    wallet_txs = session.exec(
         select(Transaction).where(
             Transaction.wallet_id == wallet.id,
             Transaction.source == "binance",
-            Transaction.datetime_utc == ts,
         )
     ).all()
-    for tx in candidates:
-        if tx.external_id and tx.external_id.startswith("binance:"):
-            continue  # already imported with the new deterministic id
-        if _movement_signature(session, tx.id) == expected:
-            return tx
-    return None
+    legacy = [
+        tx for tx in wallet_txs
+        if not (tx.external_id and tx.external_id.startswith("binance:"))
+    ]
+
+    movements_by_tx: dict[int, list[Movement]] = defaultdict(list)
+    signatures: dict[int, list[tuple]] = defaultdict(list)
+    if legacy:
+        rows = session.exec(
+            select(Movement, Asset)
+            .join(Asset, Movement.asset_id == Asset.id)
+            .where(Movement.transaction_id.in_([tx.id for tx in legacy]))
+        ).all()
+        for mv, asset in rows:
+            movements_by_tx[mv.transaction_id].append(mv)
+            signatures[mv.transaction_id].append(
+                (normalize_symbol(asset.symbol), mv.direction.value, mv.amount)
+            )
+
+    legacy_by_key: dict[tuple, list[Transaction]] = defaultdict(list)
+    for tx in legacy:
+        key = (_naive_utc(tx.datetime_utc), tuple(sorted(signatures.get(tx.id, []))))
+        legacy_by_key[key].append(tx)
+    return _ImportCache(external_ids, legacy_by_key, movements_by_tx)
 
 
 def _add_movement(
@@ -306,6 +317,17 @@ def _add_movement(
         result.needs_price += 1
 
 
+def _purge_unmatched(session: Session, existing: list[Movement]) -> None:
+    """Remove legacy legs not present in the new export (safety net).
+
+    A signature match should consume every old leg, but deleting leftovers
+    prevents an adopted transaction from keeping phantom movements that would
+    otherwise feed FIFO and inflate quantities/cost basis.
+    """
+    for mv in existing:
+        session.delete(mv)
+
+
 def import_binance_file(session: Session, path: str | Path) -> ImportResult:
     rows = parse_binance_xlsx(path)
     return import_binance_rows(session, rows)
@@ -316,11 +338,12 @@ def import_binance_rows(session: Session, rows: list[BinanceRow]) -> ImportResul
     wallet = get_or_create_binance_wallet(session)
     result = ImportResult()
     uids = _assign_uids(rows)
+    cache = _build_import_cache(session, wallet)
 
     # Separate the special "Binance Convert" stream; handle the rest row-by-row
     # except spot trades which we group by timestamp.
     converts = [r for r in rows if r.operation.lower() == "binance convert"]
-    _import_converts(session, wallet, converts, uids, result)
+    _import_converts(session, wallet, converts, uids, result, cache)
 
     # Group spot-trade legs by exact timestamp.
     trade_groups: dict[datetime, list[BinanceRow]] = {}
@@ -331,10 +354,10 @@ def import_binance_rows(session: Session, rows: list[BinanceRow]) -> ImportResul
         if op in _TRADE_OPS:
             trade_groups.setdefault(r.time, []).append(r)
             continue
-        _import_single(session, wallet, r, uids, result)
+        _import_single(session, wallet, r, uids, result, cache)
 
     for ts, legs in trade_groups.items():
-        _import_trade_group(session, wallet, ts, legs, uids, result)
+        _import_trade_group(session, wallet, ts, legs, uids, result, cache)
 
     session.commit()
     return result
@@ -350,6 +373,7 @@ def _new_tx(
     *,
     legs: list[BinanceRow] | None = None,
     result: ImportResult | None = None,
+    cache: _ImportCache,
 ) -> tuple[Transaction | None, list[Movement]]:
     """Create a transaction unless its deterministic id already exists.
 
@@ -357,21 +381,25 @@ def _new_tx(
     adopted, ``existing_movements`` holds its legs so they can be updated in place
     instead of duplicated.
     """
-    if _tx_exists(session, external_id):
+    if external_id in cache.external_ids:
         return None, []
     if legs:
-        legacy = _find_legacy_tx(session, wallet, ts, legs)
-        if legacy is not None:
+        key = (_naive_utc(ts), tuple(_expected_signature(legs)))
+        bucket = cache.legacy_by_key.get(key)
+        if bucket:
+            legacy = bucket.pop(0)
+            if not bucket:
+                del cache.legacy_by_key[key]
             legacy.external_id = external_id
             if notes:
                 legacy.notes = notes
             session.add(legacy)
-            existing = list(session.exec(
-                select(Movement).where(Movement.transaction_id == legacy.id)
-            ).all())
+            cache.external_ids.add(external_id)
+            existing = cache.movements_by_tx.pop(legacy.id, [])
             if result is not None:
                 result.adopted_legacy += 1
             return legacy, existing
+    cache.external_ids.add(external_id)
     tx = Transaction(
         datetime_utc=ts, type=ttype, wallet_id=wallet.id, source="binance",
         external_id=external_id, notes=notes,
@@ -387,6 +415,7 @@ def _import_converts(
     converts: list[BinanceRow],
     uids: dict[int, str],
     result: ImportResult,
+    cache: _ImportCache,
 ) -> None:
     """Pair opposite-sign Convert rows into TRADE transactions.
 
@@ -429,6 +458,7 @@ def _import_converts(
         tx, existing = _new_tx(
             session, wallet, ts, TxType.TRADE, external_id,
             notes="Binance Convert", legs=[debit, credit], result=result,
+            cache=cache,
         )
         if tx is None:
             result.skipped_existing += 1
@@ -444,7 +474,9 @@ def _import_converts(
                       value_eur=eur_value, result=result, existing=existing)
         _add_movement(session, tx, credit, direction=Direction.IN,
                       value_eur=eur_value, result=result, existing=existing)
-        if not adopted:
+        if adopted:
+            _purge_unmatched(session, existing)
+        else:
             result.transactions += 1
 
     if pending_credits or pending_debits:
@@ -460,11 +492,12 @@ def _import_trade_group(
     legs: list[BinanceRow],
     uids: dict[int, str],
     result: ImportResult,
+    cache: _ImportCache,
 ) -> None:
     external_id = _tx_external_id("trade", legs, uids)
     tx, existing = _new_tx(
         session, wallet, ts, TxType.TRADE, external_id, notes="Binance Spot",
-        legs=legs, result=result,
+        legs=legs, result=result, cache=cache,
     )
     if tx is None:
         result.skipped_existing += 1
@@ -472,7 +505,9 @@ def _import_trade_group(
     adopted = bool(existing)
 
     # A non-fee EUR leg fixes the total trade value. A EUR *fee* is not the
-    # trade value; it is just a cost leg.
+    # trade value; it is just a cost leg. Using a fee as trade_value would value
+    # the entire trade at the fee amount (the old importer bug). When the only
+    # fiat leg is a fee, leave the crypto legs for the pricing service.
     fiat_main = [
         leg for leg in legs
         if leg.coin.upper() == "EUR" and leg.operation.lower() != "transaction fee"
@@ -533,7 +568,9 @@ def _import_trade_group(
             f"Trade con varias patas no fiat a las {ts:%Y-%m-%d %H:%M:%S}: "
             "se valorará por el servicio de precios; revisa el detalle."
         )
-    if not adopted:
+    if adopted:
+        _purge_unmatched(session, existing)
+    else:
         result.transactions += 1
 
 
@@ -543,6 +580,7 @@ def _import_single(
     r: BinanceRow,
     uids: dict[int, str],
     result: ImportResult,
+    cache: _ImportCache,
 ) -> None:
     op = r.operation.lower()
     coin_is_eur = r.coin.upper() == "EUR"
@@ -581,7 +619,7 @@ def _import_single(
     external_id = _tx_external_id("row", [r], uids)
     tx, existing = _new_tx(
         session, wallet, r.time, ttype, external_id, notes=r.operation,
-        legs=[r], result=result,
+        legs=[r], result=result, cache=cache,
     )
     if tx is None:
         result.skipped_existing += 1
@@ -594,5 +632,7 @@ def _import_single(
         session, tx, r, direction=direction, value_eur=value_eur,
         result=result, needs_price=needs_price, existing=existing,
     )
-    if not adopted:
+    if adopted:
+        _purge_unmatched(session, existing)
+    else:
         result.transactions += 1
