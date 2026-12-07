@@ -360,6 +360,8 @@ def import_binance_rows(session: Session, rows: list[BinanceRow]) -> ImportResul
         _import_trade_group(session, wallet, ts, legs, uids, result, cache)
 
     session.commit()
+    from ..tax.service import clear_balance_cache
+    clear_balance_cache()
     return result
 
 
@@ -374,15 +376,15 @@ def _new_tx(
     legs: list[BinanceRow] | None = None,
     result: ImportResult | None = None,
     cache: _ImportCache,
-) -> tuple[Transaction | None, list[Movement]]:
+) -> tuple[Transaction | None, list[Movement], bool]:
     """Create a transaction unless its deterministic id already exists.
 
-    Returns ``(tx, existing_movements)``. When an old-format transaction is
-    adopted, ``existing_movements`` holds its legs so they can be updated in place
-    instead of duplicated.
+    Returns ``(tx, existing_movements, adopted)``. When an old-format transaction
+    is adopted, ``existing_movements`` holds its legs so they can be updated in
+    place instead of duplicated.
     """
     if external_id in cache.external_ids:
-        return None, []
+        return None, [], False
     if legs:
         key = (_naive_utc(ts), tuple(_expected_signature(legs)))
         bucket = cache.legacy_by_key.get(key)
@@ -398,7 +400,7 @@ def _new_tx(
             existing = cache.movements_by_tx.pop(legacy.id, [])
             if result is not None:
                 result.adopted_legacy += 1
-            return legacy, existing
+            return legacy, existing, True
     cache.external_ids.add(external_id)
     tx = Transaction(
         datetime_utc=ts, type=ttype, wallet_id=wallet.id, source="binance",
@@ -406,7 +408,7 @@ def _new_tx(
     )
     session.add(tx)
     session.flush()
-    return tx, []
+    return tx, [], False
 
 
 def _import_converts(
@@ -455,7 +457,7 @@ def _import_converts(
     for debit, credit in pairs:
         ts = min(debit.time, credit.time)
         external_id = _tx_external_id("convert", [debit, credit], uids)
-        tx, existing = _new_tx(
+        tx, existing, adopted = _new_tx(
             session, wallet, ts, TxType.TRADE, external_id,
             notes="Binance Convert", legs=[debit, credit], result=result,
             cache=cache,
@@ -463,7 +465,6 @@ def _import_converts(
         if tx is None:
             result.skipped_existing += 1
             continue
-        adopted = bool(existing)
         # If either leg is EUR, that fixes the valuation of the whole trade.
         eur_value: Decimal | None = None
         if credit.coin.upper() == "EUR":
@@ -495,14 +496,13 @@ def _import_trade_group(
     cache: _ImportCache,
 ) -> None:
     external_id = _tx_external_id("trade", legs, uids)
-    tx, existing = _new_tx(
+    tx, existing, adopted = _new_tx(
         session, wallet, ts, TxType.TRADE, external_id, notes="Binance Spot",
         legs=legs, result=result, cache=cache,
     )
     if tx is None:
         result.skipped_existing += 1
         return
-    adopted = bool(existing)
 
     # A non-fee EUR leg fixes the total trade value. A EUR *fee* is not the
     # trade value; it is just a cost leg. Using a fee as trade_value would value
@@ -617,14 +617,13 @@ def _import_single(
         result.warnings.append(f"Operación Binance no mapeada: '{r.operation}'")
 
     external_id = _tx_external_id("row", [r], uids)
-    tx, existing = _new_tx(
+    tx, existing, adopted = _new_tx(
         session, wallet, r.time, ttype, external_id, notes=r.operation,
         legs=[r], result=result, cache=cache,
     )
     if tx is None:
         result.skipped_existing += 1
         return
-    adopted = bool(existing)
 
     # Fiat EUR in/out carries its own EUR value; crypto needs a price.
     value_eur = abs(r.change) if coin_is_eur else None

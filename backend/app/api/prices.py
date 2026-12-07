@@ -95,4 +95,6 @@ def set_override(body: OverrideIn, session: Session = Depends(get_session)) -> d
         session.add(mv)
         applied += 1
     session.commit()
+    from ..tax.service import clear_balance_cache
+    clear_balance_cache()
     return {"ok": True, "movements_updated": applied}

@@ -348,6 +348,8 @@ def value_missing_movements(session: Session, limit: int = 1000) -> dict:
                             f"{asset.symbol} @ {tx.datetime_utc.date()} ({plan['source']})"
                         )
         session.commit()
+        from ..tax.service import clear_balance_cache
+        clear_balance_cache()
 
     return {
         "resolved": resolved,

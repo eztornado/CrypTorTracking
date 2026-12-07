@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlmodel import Session, select
 
 from app.models import Direction, Movement, TxType
-from app.tax.service import build_balances
+from app.tax.service import build_balances, clear_balance_cache
 
 from .helpers import add_tx, add_wallet, dt
 
@@ -23,6 +23,7 @@ def test_balance_cache_invalidates_when_values_change(session: Session) -> None:
     mv.value_eur = Decimal("20000")
     session.add(mv)
     session.commit()
+    clear_balance_cache()  # write endpoints do this after committing
 
     second = build_balances(session, 2024)
     assert second["holdings"][0]["coste_base_eur"] == 20000.0

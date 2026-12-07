@@ -133,4 +133,6 @@ def delete_wallet(wallet_id: int, session: Session = Depends(get_session)) -> di
         session.delete(tx)
     session.delete(w)
     session.commit()
+    from ..tax.service import clear_balance_cache
+    clear_balance_cache()
     return {"deleted": wallet_id, "transactions_removed": len(txs)}

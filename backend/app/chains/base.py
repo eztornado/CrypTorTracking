@@ -171,4 +171,6 @@ def store_transfers(
         result.new_transactions += 1
 
     session.commit()
+    from ..tax.service import clear_balance_cache
+    clear_balance_cache()
     return result

@@ -10,8 +10,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from time import monotonic
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
 from ..models import Asset, Direction, Movement, Transaction, TxType, Wallet
@@ -463,26 +464,39 @@ def match_internal_roundtrips(events: list[LedgerEvent]) -> int:
 
 _BALANCE_CACHE: dict[tuple, dict] = {}
 _BALANCE_CACHE_MAX = 16
+_FP_MEMO: dict[object, tuple[tuple, float]] = {}
+_FP_TTL_S = 2.0
 
 
 def clear_balance_cache() -> None:
-    """Drop cached balances (e.g. after re-pooling assets outside the API)."""
+    """Drop cached balances and the fingerprint memo after a write."""
     _BALANCE_CACHE.clear()
+    _FP_MEMO.clear()
 
 
 def _balance_fingerprint(session: Session) -> tuple:
     """Cheap data version for the balances cache.
 
-    It changes when rows are added/removed or a EUR value is edited (pricing,
-    manual overrides, imports). Transaction types and asset pool keys are
-    immutable through the API; if they are edited directly in SQLite, restart
-    the process (or call ``_BALANCE_CACHE.clear()``).
+    It changes when rows are added/removed, an EUR value is edited, a movement
+    direction changes, or an asset's fiat/NFT flag changes. Transaction types
+    and asset pool keys are assumed immutable through the API; if they are
+    edited directly in SQLite, restart the process (or call
+    ``clear_balance_cache()``).
     """
     movements = session.exec(select(
         func.count(Movement.id),
         func.coalesce(func.max(Movement.id), 0),
         func.coalesce(func.sum(Movement.amount), 0),
         func.coalesce(func.sum(Movement.value_eur), 0),
+        func.coalesce(func.sum(case(
+            (Movement.direction == Direction.IN, 1), else_=0
+        )), 0),
+        func.coalesce(func.sum(case(
+            (Movement.direction == Direction.OUT, 1), else_=0
+        )), 0),
+        func.coalesce(func.sum(case(
+            (Movement.direction == Direction.FEE, 1), else_=0
+        )), 0),
     )).one()
     transactions = session.exec(select(
         func.count(Transaction.id),
@@ -492,8 +506,22 @@ def _balance_fingerprint(session: Session) -> tuple:
         func.count(Asset.id),
         func.coalesce(func.sum(func.length(Asset.fifo_key)), 0),
         func.coalesce(func.sum(func.length(Asset.symbol)), 0),
+        func.coalesce(func.sum(case((Asset.is_fiat == True, 1), else_=0)), 0),  # noqa: E712
+        func.coalesce(func.sum(case((Asset.is_nft == True, 1), else_=0)), 0),  # noqa: E712
     )).one()
     return tuple(movements) + tuple(transactions) + tuple(assets)
+
+
+def _cached_balance_fingerprint(session: Session) -> tuple:
+    """Avoid three full-table aggregates on every read (2 s TTL)."""
+    bind = session.get_bind()
+    now = monotonic()
+    memo = _FP_MEMO.get(bind)
+    if memo is not None and now - memo[1] <= _FP_TTL_S:
+        return memo[0]
+    fingerprint = _balance_fingerprint(session)
+    _FP_MEMO[bind] = (fingerprint, now)
+    return fingerprint
 
 
 def build_balances(session: Session, year: int | None = None) -> dict:
@@ -510,7 +538,7 @@ def build_balances(session: Session, year: int | None = None) -> dict:
     negative balances, quantities without a FIFO lot, FIFO lots without ledger
     quantity (e.g. an unrecorded bridge fee), or lots missing a price.
     """
-    cache_key = (session.get_bind(), year, _balance_fingerprint(session))
+    cache_key = (session.get_bind(), year, _cached_balance_fingerprint(session))
     cached = _BALANCE_CACHE.get(cache_key)
     if cached is not None:
         return cached
