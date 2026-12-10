@@ -9,6 +9,14 @@ from app import models  # noqa: F401  (populate SQLModel.metadata)
 from app.tax.service import clear_balance_cache
 
 
+@pytest.fixture(autouse=True)
+def _clear_balance_caches():
+    """Keep the module-global balance caches isolated between tests."""
+    clear_balance_cache()
+    yield
+    clear_balance_cache()
+
+
 @pytest.fixture()
 def session() -> Session:
     engine = create_engine(
@@ -19,4 +27,3 @@ def session() -> Session:
     SQLModel.metadata.create_all(engine)
     with Session(engine) as s:
         yield s
-    clear_balance_cache()
