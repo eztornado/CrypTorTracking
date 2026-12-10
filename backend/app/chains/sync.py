@@ -69,6 +69,8 @@ def _run_job(wallet_id: int, reset: bool = False) -> None:
                 for tx in old:
                     session.delete(tx)
                 session.commit()
+                from ..tax.service import clear_balance_cache
+                clear_balance_cache()
 
             totals = SyncResult()
             try:

@@ -8,6 +8,20 @@ CoinTracking's detail tables.
 
 The engine is pure: it consumes plain ``LedgerEvent`` records and returns
 results, so it is trivially unit-testable and independent of the ORM/HTTP layers.
+
+Calculation-integrity notes
+---------------------------
+* Ordering is fully deterministic: same-instant events are processed
+  acquisitions-first, then by ``movement_id``/``sequence``. Without this, two
+  runs over the same data could consume different lots.
+* A disposal whose proceeds are unknown is no longer silently valued at 0 and
+  mixed into totals. It is emitted with ``proceeds_missing=True`` so the report
+  layer can keep it out of the headline figure and show it separately.
+* A disposal with no acquisition on record is flagged with ``cost_missing``
+  (instead of pretending its cost basis is 0).
+* Non-taxable outflows (withdrawals / DeFi exits) that consume lots are recorded
+  in ``removed`` so the report can quantify how much cost basis was removed and
+  warn about unmatched exits.
 """
 from __future__ import annotations
 
@@ -67,6 +81,8 @@ class LedgerEvent:
     wallet_id: int | None = None
     is_internal: bool = False        # matched transfer between the user's own wallets
     is_nft: bool = False
+    tx_id: int | None = None         # transaction id (diagnostics / grouping)
+    sequence: int = 0                # stable tie-breaker for events without ids
 
 
 @dataclass
@@ -82,12 +98,25 @@ class DisposalRow:
     proceeds_eur: Decimal
     gain_eur: Decimal
     category: str                   # spot / gift_sent / lost / stolen
-    needs_price: bool = False       # valuation was missing somewhere
+    # True when the *sale* side has no EUR valuation. Kept separate from
+    # ``cost_missing`` so the report can explain exactly what is missing.
+    proceeds_missing: bool = False
+    # True when the consumed acquisition lot had no EUR cost basis.
+    cost_missing: bool = False
     buy_movement_id: int | None = None   # acquisition lot feeding this disposal
     sell_movement_id: int | None = None  # the disposal's own movement
     sell_wallet_id: int | None = None    # wallet where the disposal settled
-    cost_missing: bool = False           # the consumed lot had no EUR cost basis
     buy_wallet: str | None = None        # acquisition wallet label (filled in service)
+
+    @property
+    def needs_price(self) -> bool:
+        """Backwards-compatible alias: any side of the operation is unvalued."""
+        return self.proceeds_missing or self.cost_missing
+
+    @property
+    def complete(self) -> bool:
+        """Both sides are valued; safe to include in the headline totals."""
+        return not self.proceeds_missing and not self.cost_missing
 
 
 @dataclass
@@ -99,6 +128,24 @@ class IncomeRow:
     amount: Decimal
     value_eur: Decimal
     taxable: bool
+
+
+@dataclass
+class RemovedRow:
+    """Cost basis removed from the pool by a non-taxable outflow."""
+    fifo_key: str
+    symbol: str
+    when: datetime
+    quantity: Decimal
+    cost_basis_eur: Decimal
+    source: str
+    movement_id: int | None = None
+    wallet_id: int | None = None
+    uncovered_quantity: Decimal = ZERO   # quantity with no acquisition on record
+
+    @property
+    def matched(self) -> bool:
+        return self.uncovered_quantity < self.quantity
 
 
 @dataclass
@@ -117,10 +164,14 @@ class FifoResult:
     income: list[IncomeRow] = field(default_factory=list)
     # Remaining open lots per asset at the end (for unrealised holdings).
     open_lots: dict[str, list[_Lot]] = field(default_factory=dict)
+    # Non-taxable outflows that consumed lots (LP exits, withdrawals, …).
+    removed: list[RemovedRow] = field(default_factory=list)
+    # Disposals whose acquisition was not on record (cost basis unknown).
+    untraced: list[DisposalRow] = field(default_factory=list)
 
 
 def _classify_direction(ev: LedgerEvent) -> str:
-    """Return one of: acquire, dispose, neutral — for this specific leg."""
+    """Return one of: acquire, dispose, remove, neutral — for this specific leg."""
     if ev.is_fiat:
         return "neutral"
     if ev.is_internal:
@@ -144,9 +195,11 @@ def _classify_direction(ev: LedgerEvent) -> str:
 
 def _event_sort_key(ev: LedgerEvent):
     # Same instant: process acquisitions before disposals so a same-moment buy
-    # can cover a sell (matches exchange convert semantics).
+    # can cover a sell (matches exchange convert semantics). Then use the
+    # movement id / sequence so the result is deterministic across runs.
     role = 0 if _classify_direction(ev) == "acquire" else 1
-    return (ev.when, role)
+    tie = ev.movement_id if ev.movement_id is not None else ev.sequence
+    return (ev.when, role, tie)
 
 
 def run_fifo(events: list[LedgerEvent]) -> FifoResult:
@@ -192,23 +245,31 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult,
     qty_left = ev.amount
     proceeds_per_unit = (ev.value_eur / ev.amount) if (ev.value_eur is not None and ev.amount) else None
     category = "nft" if ev.is_nft else DISPOSAL_CATEGORY.get(ev.tx_type, "spot")
+    removed_cost = ZERO
+    uncovered = ZERO
 
     while qty_left > 0:
         if not queue:
             if not record:
-                break  # removing coins with no lot on record: nothing to do
+                # Removing coins with no lot on record: nothing left to consume,
+                # but expose the uncovered quantity so the report can warn.
+                uncovered += qty_left
+                qty_left = ZERO
+                break
             # No acquisition on record -> phantom lot with zero basis (flagged).
             take = qty_left
             cost = ZERO
             proceeds = (proceeds_per_unit * take) if proceeds_per_unit is not None else ZERO
-            result.disposals.append(DisposalRow(
+            row = DisposalRow(
                 fifo_key=ev.fifo_key, symbol=ev.symbol, quantity=take,
                 acquired_at=None, sold_at=ev.when, buy_source="(desconocido)",
                 sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
                 gain_eur=proceeds - cost, category=category,
-                needs_price=proceeds_per_unit is None, cost_missing=True,
+                proceeds_missing=proceeds_per_unit is None, cost_missing=True,
                 sell_movement_id=ev.movement_id, sell_wallet_id=ev.wallet_id,
-            ))
+            )
+            result.disposals.append(row)
+            result.untraced.append(row)
             qty_left = ZERO
             break
 
@@ -217,16 +278,28 @@ def _consume(ev: LedgerEvent, queue: deque[_Lot], result: FifoResult,
         cost = take * lot.cost_per_unit
         proceeds = (proceeds_per_unit * take) if proceeds_per_unit is not None else ZERO
         if record:
-            result.disposals.append(DisposalRow(
+            row = DisposalRow(
                 fifo_key=ev.fifo_key, symbol=ev.symbol, quantity=take,
                 acquired_at=lot.acquired_at, sold_at=ev.when, buy_source=lot.source,
                 sell_source=ev.source, cost_basis_eur=cost, proceeds_eur=proceeds,
                 gain_eur=proceeds - cost, category=category,
-                needs_price=(proceeds_per_unit is None) or lot.missing_cost,
-                buy_movement_id=lot.movement_id, cost_missing=lot.missing_cost,
-                sell_movement_id=ev.movement_id, sell_wallet_id=ev.wallet_id,
-            ))
+                proceeds_missing=proceeds_per_unit is None,
+                cost_missing=lot.missing_cost,
+                buy_movement_id=lot.movement_id, sell_movement_id=ev.movement_id,
+                sell_wallet_id=ev.wallet_id,
+            )
+            result.disposals.append(row)
+        else:
+            removed_cost += cost
         lot.remaining -= take
         qty_left -= take
         if lot.remaining <= 0:
             queue.popleft()
+
+    if not record and (ev.amount > 0):
+        result.removed.append(RemovedRow(
+            fifo_key=ev.fifo_key, symbol=ev.symbol, when=ev.when,
+            quantity=ev.amount, cost_basis_eur=removed_cost, source=ev.source,
+            movement_id=ev.movement_id, wallet_id=ev.wallet_id,
+            uncovered_quantity=uncovered,
+        ))

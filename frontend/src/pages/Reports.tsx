@@ -73,6 +73,9 @@ function AnnualReport() {
 
       {cap && <Totals cap={cap} income={d?.resumen.ingresos_generales.total ?? 0} />}
 
+      <IncompleteOperations rows={d?.operaciones_sin_valorar} />
+      <UnmatchedOutflows rows={d?.salidas_sin_emparejar} />
+
       {income.length > 0 && (
         <div className="card">
           <h2 style={{ marginTop: 0 }}>Ingresos generales</h2>
@@ -133,6 +136,9 @@ function WalletReport() {
       {report.isLoading && <p className="muted">Calculando FIFO…</p>}
       {cap && <Totals cap={cap} income={d?.resumen.ingresos_generales.total ?? 0} />}
 
+      <IncompleteOperations rows={d?.operaciones_sin_valorar} />
+      <UnmatchedOutflows rows={d?.salidas_sin_emparejar} />
+
       {(d?.adquisiciones_sin_precio?.length ?? 0) > 0 && (
         <div className="card" style={{ background: "rgba(210,153,34,0.08)" }}>
           <strong>⚠ Operaciones a completar ({d!.adquisiciones_sin_precio!.length})</strong>
@@ -174,8 +180,18 @@ function Guide({ guide }: { guide: NonNullable<import("../api").Report["guia_ren
           <tr><td>Márgenes/derivados/futuros</td><td className="num">{eur(gp.margenes_derivados_futuros)}</td></tr>
           <tr><td><strong>TOTAL (base imponible del ahorro)</strong></td>
             <td className="num"><strong style={{ color: gp.total_base_ahorro >= 0 ? "var(--green)" : "var(--red)" }}>{eur(gp.total_base_ahorro)}</strong></td></tr>
+          {(gp.operaciones_incompletas ?? 0) > 0 && (
+            <tr><td className="muted">Estimación provisional (incluye operaciones sin valorar)</td>
+              <td className="num muted">{eur(gp.total_provisional ?? gp.total_base_ahorro)}</td></tr>
+          )}
         </tbody>
       </table>
+      {(gp.operaciones_incompletas ?? 0) > 0 && (
+        <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+          ⚠ {gp.operaciones_incompletas} operaciones no están completamente valoradas.
+          El total principal solo incluye las completas; revisa el detalle antes de presentar.
+        </p>
+      )}
 
       <h2 style={{ fontSize: 14 }}>Resumen agrupado por activo {guide.cuadre_ok ? "✓" : "⚠"}</h2>
       <table>
@@ -185,7 +201,7 @@ function Guide({ guide }: { guide: NonNullable<import("../api").Report["guia_ren
         </tr></thead>
         <tbody>
           {guide.resumen_por_activo.map((a) => (
-            <tr key={a.activo}>
+            <tr key={a.fifo_key ?? a.activo}>
               <td><strong>{a.activo}</strong></td>
               <td className="num mono">{num(a.cantidad)}</td>
               <td className="muted">{a.primera_compra ?? "—"}</td>
@@ -202,6 +218,70 @@ function Guide({ guide }: { guide: NonNullable<import("../api").Report["guia_ren
   );
 }
 
+function IncompleteOperations({ rows }: { rows?: import("../api").IncompleteOperation[] }) {
+  if (!rows || rows.length === 0) return null;
+  return (
+    <div className="card" style={{ background: "rgba(210,153,34,0.08)" }}>
+      <strong>⚠ Operaciones pendientes de valorar ({rows.length})</strong>
+      <div className="muted" style={{ fontSize: 12, margin: "4px 0 8px" }}>
+        Quedan fuera del total principal para no inventar ganancias o pérdidas con un 0 €.
+        Complétalas y vuelve a calcular.
+      </div>
+      <table>
+        <thead><tr>
+          <th>Activo</th><th className="num">Cantidad</th><th>Venta</th>
+          <th>Motivo</th><th className="num">Resultado provisional</th>
+        </tr></thead>
+        <tbody>
+          {rows.slice(0, 30).map((u, i) => (
+            <tr key={`${u.fifo_key}-${u.fecha_venta}-${i}`}>
+              <td>{u.activo}</td>
+              <td className="num mono">{num(u.cantidad)}</td>
+              <td className="muted">{shortDate(u.fecha_venta)}</td>
+              <td className="muted">{u.motivo.replace(/_/g, " ")}</td>
+              <td className={`num ${u.beneficio_provisional_eur >= 0 ? "pos" : "neg"}`}>
+                {eur(u.beneficio_provisional_eur)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function UnmatchedOutflows({ rows }: { rows?: import("../api").Report["salidas_sin_emparejar"] }) {
+  if (!rows || rows.length === 0) return null;
+  const total = rows.reduce((s, r) => s + r.coste_base_eur, 0);
+  return (
+    <div className="card" style={{ background: "rgba(210,153,34,0.08)" }}>
+      <strong>⚠ Salidas sin emparejar ({rows.length})</strong>
+      <div className="muted" style={{ fontSize: 12, margin: "4px 0 8px" }}>
+        Retiradas o salidas DeFi tratadas como no fiscales. Han consumido{" "}
+        <strong>{eur(total)}</strong> de coste base. Si alguna era una venta, un regalo
+        o un pago, reclasifícala para que tribute.
+      </div>
+      <table>
+        <thead><tr>
+          <th>Activo</th><th className="num">Cantidad</th><th>Fecha</th>
+          <th className="num">Coste base</th><th className="num">Sin lote</th>
+        </tr></thead>
+        <tbody>
+          {rows.slice(0, 30).map((r, i) => (
+            <tr key={`${r.fifo_key}-${r.fecha}-${i}`}>
+              <td>{r.activo}</td>
+              <td className="num mono">{num(r.cantidad)}</td>
+              <td className="muted">{shortDate(r.fecha)}</td>
+              <td className="num">{eur(r.coste_base_eur)}</td>
+              <td className="num muted">{num(r.cantidad_sin_lote)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Totals({ cap, income }: { cap: any; income: number }) {
   return (
     <div className="cards">
@@ -209,6 +289,12 @@ function Totals({ cap, income }: { cap: any; income: number }) {
         <div className="label">Ganancia/pérdida de capital</div>
         <div className="value" style={{ color: cap.total >= 0 ? "var(--green)" : "var(--red)" }}>{eur(cap.total)}</div>
         <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{cap.nota}</div>
+        {(cap.provisional?.operaciones_incompletas ?? 0) > 0 && (
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            + {cap.provisional.operaciones_incompletas} sin valorar · provisional{" "}
+            {eur(cap.provisional.ganancia)}
+          </div>
+        )}
       </div>
       <div className="card stat"><div className="label">Precio de venta</div><div className="value">{eur(cap.al_contado.precio_venta)}</div></div>
       <div className="card stat"><div className="label">Coste de adquisición</div><div className="value">{eur(cap.al_contado.coste_adquisicion)}</div></div>

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from decimal import Decimal
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+from time import monotonic
 
+from sqlalchemy import case, func, text
 from sqlmodel import Session, select
 
 from ..models import Asset, Direction, Movement, Transaction, TxType, Wallet
@@ -18,10 +21,21 @@ from .fifo import (
     FifoResult,
     IncomeRow,
     LedgerEvent,
+    RemovedRow,
     run_fifo,
 )
 
 ZERO = Decimal("0")
+CENT = Decimal("0.01")
+
+
+def _money(value: Decimal) -> Decimal:
+    """Round a monetary amount to cents with tax-friendly half-up rounding."""
+    return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _eur(value: Decimal) -> float:
+    return float(_money(value))
 
 INCOME_LABELS = {
     TxType.AIRDROP: "airdrops",
@@ -73,9 +87,14 @@ class AssetDetail:
 @dataclass
 class TaxReport:
     year: int
+    # Headline buckets: ONLY fully valued operations. This is deliberate: mixing
+    # a missing price as if it were 0 € silently fabricates losses/gains.
     spot: GainBucket = field(default_factory=GainBucket)
     gifts_sent: GainBucket = field(default_factory=GainBucket)
     nfts: GainBucket = field(default_factory=GainBucket)
+    # Best-effort bucket for operations with a missing price on either side.
+    # Reported separately, never mixed into the headline total.
+    provisional: GainBucket = field(default_factory=GainBucket)
     income_taxable: dict[str, Decimal] = field(default_factory=dict)
     income_nontaxable: Decimal = ZERO
     lost_eur: Decimal = ZERO
@@ -89,21 +108,47 @@ class TaxReport:
     # cost — complete these for an exact figure.
     unpriced_inputs: list[dict] = field(default_factory=list)
     untraced: list[dict] = field(default_factory=list)  # disposals with no acquisition on record
+    # One entry per disposal that could not be fully valued (sale and/or cost).
+    incomplete_disposals: list[dict] = field(default_factory=list)
+    # Non-taxable outflows that consumed cost basis (withdrawals / DeFi exits).
+    removed_withdrawals: list[dict] = field(default_factory=list)
+    reconciliation: list[str] = field(default_factory=list)
 
     @property
     def capital_gains_total(self) -> Decimal:
+        """Headline figure: complete operations only."""
         return self.spot.gain_eur + self.gifts_sent.gain_eur + self.nfts.gain_eur
+
+    @property
+    def complete_proceeds_eur(self) -> Decimal:
+        """Sale value of complete operations (all capital-gains categories)."""
+        return (
+            self.spot.proceeds_eur
+            + self.gifts_sent.proceeds_eur
+            + self.nfts.proceeds_eur
+        )
+
+    @property
+    def complete_cost_eur(self) -> Decimal:
+        """Acquisition cost of complete operations."""
+        return (
+            self.spot.cost_eur
+            + self.gifts_sent.cost_eur
+            + self.nfts.cost_eur
+        )
+
+    @property
+    def capital_gains_provisional(self) -> Decimal:
+        """Best-effort figure if incomplete operations are included."""
+        return self.capital_gains_total + self.provisional.gain_eur
 
     @property
     def income_taxable_total(self) -> Decimal:
         return sum(self.income_taxable.values(), ZERO)
 
-
-CENT = Decimal("0.01")
-
-
-def _eur(value: Decimal) -> float:
-    return float(value.quantize(CENT))
+    @property
+    def has_incomplete(self) -> bool:
+        return bool(self.incomplete_disposals) or self.rows_needing_price > 0
 
 
 _CASILLAS_AYUDA = (
@@ -124,25 +169,35 @@ def declaration_guide(report: "TaxReport") -> dict:
     Agrupa por activo (no se pueden volcar todos los registros): fecha más temprana
     de compra y más tardía de venta, precio medio, y suma de resultados — cuadrada
     con el total de ganancias patrimoniales.
+
+    Only fully valued operations feed this guide. Incomplete ones are surfaced
+    separately so the user knows the declaration figure is still provisional.
     """
     resumen = []
     suma = ZERO
     for d in report.details:
-        qty = sum((r.quantity for r in d.rows), ZERO)
-        buys = [r.acquired_at for r in d.rows if r.acquired_at]
-        sells = [r.sold_at for r in d.rows]
+        rows = [r for r in d.rows if r.complete]
+        if not rows:
+            continue
+        qty = sum((r.quantity for r in rows), ZERO)
+        cost = sum((r.cost_basis_eur for r in rows), ZERO)
+        proceeds = sum((r.proceeds_eur for r in rows), ZERO)
+        gain = sum((r.gain_eur for r in rows), ZERO)
+        buys = [r.acquired_at for r in rows if r.acquired_at]
+        sells = [r.sold_at for r in rows]
         resumen.append({
             "activo": d.symbol,
+            "fifo_key": d.fifo_key,
             "cantidad": float(qty),
             "primera_compra": min(buys).date().isoformat() if buys else None,
             "ultima_venta": max(sells).date().isoformat() if sells else None,
-            "precio_medio_compra_eur": _eur(d.cost_eur / qty) if qty else 0.0,
-            "precio_medio_venta_eur": _eur(d.proceeds_eur / qty) if qty else 0.0,
-            "coste_total_eur": _eur(d.cost_eur),
-            "ingresos_total_eur": _eur(d.proceeds_eur),
-            "resultado_eur": _eur(d.gain_eur),
+            "precio_medio_compra_eur": _eur(cost / qty) if qty else 0.0,
+            "precio_medio_venta_eur": _eur(proceeds / qty) if qty else 0.0,
+            "coste_total_eur": _eur(cost),
+            "ingresos_total_eur": _eur(proceeds),
+            "resultado_eur": _eur(gain),
         })
-        suma += d.gain_eur
+        suma += gain
     total = report.capital_gains_total
     return {
         "ganancias_patrimoniales": {
@@ -151,9 +206,13 @@ def declaration_guide(report: "TaxReport") -> dict:
             "nfts": _eur(report.nfts.gain_eur),
             "margenes_derivados_futuros": 0.0,
             "total_base_ahorro": _eur(total),
+            # If some operations are still unvalued, this is the best-effort
+            # figure and the report must be reviewed before filing.
+            "total_provisional": _eur(report.capital_gains_provisional),
+            "operaciones_incompletas": len(report.incomplete_disposals),
         },
-        "resumen_por_activo": sorted(resumen, key=lambda x: x["activo"]),
-        "cuadre_ok": abs(float(suma - total)) < 0.01,
+        "resumen_por_activo": sorted(resumen, key=lambda x: (x["activo"], x["fifo_key"])),
+        "cuadre_ok": abs(suma - total) < Decimal("0.005"),
         "casillas_ayuda": _CASILLAS_AYUDA,
     }
 
@@ -181,7 +240,24 @@ def report_to_dict(report: "TaxReport") -> dict:
                 },
                 "margenes_derivados_futuros": 0.0,
                 "total": _eur(report.capital_gains_total),
-                "nota": "Introducir en la declaración de IRPF (base del ahorro).",
+                "nota": (
+                    "Introducir en la declaración de IRPF (base del ahorro). "
+                    "Solo incluye operaciones completamente valoradas."
+                ),
+                "provisional": {
+                    "precio_venta": _eur(
+                        report.complete_proceeds_eur + report.provisional.proceeds_eur
+                    ),
+                    "coste_adquisicion": _eur(
+                        report.complete_cost_eur + report.provisional.cost_eur
+                    ),
+                    "ganancia": _eur(report.capital_gains_provisional),
+                    "operaciones_incompletas": len(report.incomplete_disposals),
+                    "nota": (
+                        "Estimación si se incluyen las operaciones sin valorar. "
+                        "No usar para presentar sin revisar."
+                    ),
+                },
             },
             "ingresos_generales": {
                 k: _eur(v) for k, v in sorted(report.income_taxable.items())
@@ -212,6 +288,9 @@ def report_to_dict(report: "TaxReport") -> dict:
                         "beneficio_eur": _eur(r.gain_eur),
                         "categoria": r.category,
                         "sin_precio": r.needs_price,
+                        "sin_precio_venta": r.proceeds_missing,
+                        "sin_coste_adquisicion": r.cost_missing,
+                        "completa": r.complete,
                     }
                     for r in d.rows
                 ],
@@ -224,6 +303,14 @@ def report_to_dict(report: "TaxReport") -> dict:
         "transferencias_internas_emparejadas": report.internal_transfers_matched,
         "adquisiciones_sin_precio": report.unpriced_inputs,
         "disposiciones_sin_adquisicion": report.untraced,
+        "operaciones_sin_valorar": report.incomplete_disposals,
+        "salidas_sin_emparejar": report.removed_withdrawals,
+        "reconciliacion": report.reconciliation,
+        "metodologia": (
+            "FIFO global por activo. Los totales principales solo incluyen "
+            "operaciones con valor de venta y coste de adquisición conocidos; "
+            "las incompletas se muestran aparte como estimación provisional."
+        ),
         "guia_renta": declaration_guide(report),
     }
 
@@ -234,10 +321,10 @@ def load_events(session: Session) -> list[LedgerEvent]:
         select(Movement, Transaction, Asset)
         .join(Transaction, Movement.transaction_id == Transaction.id)
         .join(Asset, Movement.asset_id == Asset.id)
-        .order_by(Transaction.datetime_utc)
+        .order_by(Transaction.datetime_utc, Transaction.id, Movement.id)
     ).all()
     events: list[LedgerEvent] = []
-    for mv, tx, asset in rows:
+    for sequence, (mv, tx, asset) in enumerate(rows):
         events.append(LedgerEvent(
             when=tx.datetime_utc,
             tx_type=tx.type,
@@ -251,6 +338,8 @@ def load_events(session: Session) -> list[LedgerEvent]:
             movement_id=mv.id,
             wallet_id=tx.wallet_id,
             is_nft=asset.is_nft,
+            tx_id=tx.id,
+            sequence=sequence,
         ))
     return events
 
@@ -316,6 +405,7 @@ def match_internal_transfers(events: list[LedgerEvent]) -> int:
 # not acquiring/disposing. Tight window + amount tolerance so a genuine
 # "deposit, hold, withdraw later to sell" is never swept up.
 _ROUNDTRIP_WINDOW_S = 6 * 3600
+_ROUNDTRIP_SKEW_S = 300            # receive may precede send by ≤5 min (clock skew)
 _ROUNDTRIP_TOL = Decimal("0.01")   # ≤1% amount difference still counts as the same coins
 
 
@@ -354,8 +444,11 @@ def match_internal_roundtrips(events: list[LedgerEvent]) -> int:
             for w in send_list:
                 if id(w) in used or w.amount <= 0:
                     continue
-                dt = abs((d.when - w.when).total_seconds())
-                if dt > _ROUNDTRIP_WINDOW_S:
+                # The re-deposit must come AFTER the withdrawal. Using abs()
+                # here matched an old deposit with a later withdrawal and then
+                # created a brand-new zero-cost lot from the real re-deposit.
+                dt = (d.when - w.when).total_seconds()
+                if dt < -_ROUNDTRIP_SKEW_S or dt > _ROUNDTRIP_WINDOW_S:
                     continue
                 if abs(d.amount - w.amount) / w.amount > _ROUNDTRIP_TOL:
                     continue
@@ -369,53 +462,212 @@ def match_internal_roundtrips(events: list[LedgerEvent]) -> int:
     return matched
 
 
-def build_balances(session: Session, year: int | None = None) -> list[dict]:
-    """Per-asset holdings at the end of ``year``.
+_BALANCE_CACHE: dict[tuple, dict] = {}
+_BALANCE_CACHE_MAX = 16
+_FP_MEMO: dict[object, tuple[tuple, float, int]] = {}
+_FP_TTL_S = 2.0
 
-    Quantity is the signed LEDGER sum (every IN minus every OUT/FEE) per asset —
-    not the FIFO open lots. FIFO lots are for tax cost basis and leave withdrawals
-    as no-ops, which massively inflates holdings; the ledger sum is the real
-    balance, and internal transfers between own wallets cancel out automatically.
-    Average cost is a best-effort weighted average over the *priced* acquisitions.
+
+def _sqlite_data_version(session: Session) -> int:
+    """Cheap signal that another connection committed to the SQLite file."""
+    try:
+        value = session.exec(text("PRAGMA data_version")).scalar()
+        return int(value or 0)
+    except Exception:
+        # Non-SQLite backends: fall back to the TTL-only behaviour.
+        return 0
+
+
+def clear_balance_cache() -> None:
+    """Drop cached balances and the fingerprint memo after a write."""
+    _BALANCE_CACHE.clear()
+    _FP_MEMO.clear()
+
+
+def _balance_fingerprint(session: Session) -> tuple:
+    """Cheap data version for the balances cache.
+
+    It changes when rows are added/removed, an EUR value is edited, a movement
+    direction changes, or an asset's fiat/NFT flag changes. Transaction types
+    and asset pool keys are assumed immutable through the API; if they are
+    edited directly in SQLite, restart the process (or call
+    ``clear_balance_cache()``).
     """
+    movements = session.exec(select(
+        func.count(Movement.id),
+        func.coalesce(func.max(Movement.id), 0),
+        func.coalesce(func.sum(Movement.amount), 0),
+        func.coalesce(func.sum(Movement.value_eur), 0),
+        func.coalesce(func.sum(case(
+            (Movement.direction == Direction.IN, 1), else_=0
+        )), 0),
+        func.coalesce(func.sum(case(
+            (Movement.direction == Direction.OUT, 1), else_=0
+        )), 0),
+        func.coalesce(func.sum(case(
+            (Movement.direction == Direction.FEE, 1), else_=0
+        )), 0),
+    )).one()
+    transactions = session.exec(select(
+        func.count(Transaction.id),
+        func.coalesce(func.max(Transaction.id), 0),
+    )).one()
+    assets = session.exec(select(
+        func.count(Asset.id),
+        func.coalesce(func.sum(func.length(Asset.fifo_key)), 0),
+        func.coalesce(func.sum(func.length(Asset.symbol)), 0),
+        func.coalesce(func.sum(case((Asset.is_fiat == True, 1), else_=0)), 0),  # noqa: E712
+        func.coalesce(func.sum(case((Asset.is_nft == True, 1), else_=0)), 0),  # noqa: E712
+    )).one()
+    return tuple(movements) + tuple(transactions) + tuple(assets)
+
+
+def _cached_balance_fingerprint(session: Session) -> tuple:
+    """Avoid three full-table aggregates on every read.
+
+    Reuses the last fingerprint for at most ``_FP_TTL_S`` seconds, but forces a
+    recompute as soon as another SQLite connection commits (``PRAGMA
+    data_version`` changes). App-level writes are covered by the commit hook in
+    ``cache_hooks.py`` (plus explicit ``clear_balance_cache`` calls), so a
+    same-connection write is never served stale.
+    """
+    bind = session.get_bind()
+    now = monotonic()
+    data_version = _sqlite_data_version(session)
+    memo = _FP_MEMO.get(bind)
+    if (
+        memo is not None
+        and now - memo[1] <= _FP_TTL_S
+        and memo[2] == data_version
+    ):
+        return memo[0]
+    fingerprint = _balance_fingerprint(session)
+    _FP_MEMO[bind] = (fingerprint, now, data_version)
+    return fingerprint
+
+
+def build_balances(session: Session, year: int | None = None) -> dict:
+    """Per-asset holdings at the end of ``year`` with FIFO remaining cost basis.
+
+    Quantity is the signed LEDGER sum (every IN minus every OUT/FEE) per asset:
+    that is the real balance, and internal transfers between own wallets cancel
+    out automatically. Cost basis, however, must come from the FIFO *open lots*
+    (the oldest lots are sold first). Using an average acquisition price — as the
+    previous implementation did — overstates the remaining cost after a partial
+    sale and is not the Spanish FIFO method.
+
+    The two views are reconciled and any mismatch is surfaced as a warning:
+    negative balances, quantities without a FIFO lot, FIFO lots without ledger
+    quantity (e.g. an unrecorded bridge fee), or lots missing a price.
+    """
+    cache_key = (session.get_bind(), year, _cached_balance_fingerprint(session))
+    cached = _BALANCE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     events = load_events(session)
     if year is not None:
         events = [e for e in events if e.when.year <= year]
+    match_internal_transfers(events)
+    match_internal_roundtrips(events)
+    fifo = run_fifo(events)
 
     DUST = Decimal("0.000001")
-    agg: dict[str, dict] = {}
+    ledger: dict[str, dict] = {}
     for e in events:
         if e.is_fiat:
             continue
-        a = agg.setdefault(e.fifo_key, {
-            "symbol": e.symbol, "qty": ZERO, "priced_cost": ZERO, "priced_qty": ZERO,
-        })
+        a = ledger.setdefault(e.fifo_key, {"symbol": e.symbol, "qty": ZERO})
         a["symbol"] = e.symbol
         if e.direction == Direction.IN:
             a["qty"] += e.amount
-            if e.value_eur is not None and e.amount > 0:
-                a["priced_cost"] += e.value_eur
-                a["priced_qty"] += e.amount
         else:  # OUT or FEE leave the wallet
             a["qty"] -= e.amount
 
+    fifo_qty: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    fifo_cost: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    fifo_costed_qty: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for key, lots in fifo.open_lots.items():
+        for lot in lots:
+            fifo_qty[key] += lot.remaining
+            if not lot.missing_cost:
+                fifo_cost[key] += lot.remaining * lot.cost_per_unit
+                fifo_costed_qty[key] += lot.remaining
+
+    warnings: list[str] = []
     out: list[dict] = []
-    for key, a in agg.items():
+    total_cost = ZERO
+
+    for key in sorted(set(ledger) | set(fifo_qty)):
+        a = ledger.get(key, {"symbol": key, "qty": ZERO})
         qty = a["qty"]
+        symbol = a["symbol"]
+        if qty < -DUST:
+            warnings.append(
+                f"{symbol}: saldo negativo ({qty}). Revisa duplicados o salidas sin entrada."
+            )
+            continue
         if qty <= DUST:
             continue
-        avg = (a["priced_cost"] / a["priced_qty"]) if a["priced_qty"] > 0 else ZERO
-        priced_pct = float(min(a["priced_qty"], qty) / qty) if qty else 0.0
+
+        fq = fifo_qty.get(key, ZERO)
+        fcost = fifo_cost.get(key, ZERO)
+        fcosted = fifo_costed_qty.get(key, ZERO)
+        if fq > 0:
+            covered_qty = min(fq, qty)
+            # If FIFO holds more than the ledger (e.g. an unrecorded bridge fee),
+            # scale both cost and costed quantity down to the real quantity.
+            ratio = covered_qty / fq
+            cost = fcost * ratio
+            costed_qty = fcosted * ratio
+        else:
+            covered_qty = ZERO
+            cost = ZERO
+            costed_qty = ZERO
+
+        if fq < qty - DUST:
+            warnings.append(
+                f"{symbol}: {qty - fq} unidades sin lote FIFO (¿transferencia interna "
+                "no emparejada o histórico incompleto?). El coste mostrado es parcial."
+            )
+        elif fq > qty + DUST:
+            warnings.append(
+                f"{symbol}: FIFO tiene {fq} unidades pero el libro {qty}; "
+                "posible fee de puente/retirada no registrado. Coste prorrateado."
+            )
+        if costed_qty < covered_qty - DUST:
+            warnings.append(
+                f"{symbol}: parte del coste de adquisición no está valorada; "
+                "completa los precios para un coste base exacto."
+            )
+
+        avg = (cost / costed_qty) if costed_qty > 0 else ZERO
+        coverage = float(costed_qty / qty) if qty else 0.0
         out.append({
             "fifo_key": key,
-            "activo": a["symbol"],
+            "activo": symbol,
             "cantidad": float(qty),
             "coste_medio_eur": _eur(avg),
-            "coste_base_eur": _eur(avg * qty),
-            "cobertura_precio": round(priced_pct, 2),  # share of qty with a known price
+            "coste_base_eur": _eur(cost),
+            # Both names are exposed: ``cobertura_coste`` is the accurate one,
+            # ``cobertura_precio`` stays for older frontends.
+            "cobertura_coste": round(coverage, 2),
+            "cobertura_precio": round(coverage, 2),
         })
+        total_cost += cost
+
     out.sort(key=lambda d: -d["coste_base_eur"])
-    return out
+    data = {
+        "holdings": out,
+        "warnings": warnings,
+        "total_coste_base_eur": _eur(total_cost),
+        "num_activos": len(out),
+    }
+    if len(_BALANCE_CACHE) >= _BALANCE_CACHE_MAX:
+        _BALANCE_CACHE.clear()
+        _FP_MEMO.clear()
+    _BALANCE_CACHE[cache_key] = data
+    return data
 
 
 def _wallet_by_movement(session: Session, ids: set[int]) -> dict[int, str]:
@@ -458,6 +710,127 @@ def _describe_movements(session: Session, ids: set[int]) -> list[dict]:
     return out
 
 
+def _incomplete_dict(row: DisposalRow) -> dict:
+    motivos = []
+    if row.proceeds_missing:
+        motivos.append("sin_precio_venta")
+    if row.cost_missing:
+        motivos.append("sin_coste_adquisicion")
+    return {
+        "activo": row.symbol,
+        "fifo_key": row.fifo_key,
+        "cantidad": float(row.quantity),
+        "fecha_adquisicion": row.acquired_at.date().isoformat() if row.acquired_at else None,
+        "fecha_venta": row.sold_at.date().isoformat(),
+        "motivo": "+".join(motivos) or "desconocido",
+        "base_coste_eur": _eur(row.cost_basis_eur),
+        "ingresos_eur": _eur(row.proceeds_eur),
+        "beneficio_provisional_eur": _eur(row.gain_eur),
+        "movimiento_compra_id": row.buy_movement_id,
+        "movimiento_venta_id": row.sell_movement_id,
+        "wallet_venta_id": row.sell_wallet_id,
+    }
+
+
+def _register_disposal(
+    report: TaxReport,
+    row: DisposalRow,
+    details: dict[str, AssetDetail],
+    unpriced_ids: set[int],
+    untraced: dict[str, Decimal],
+) -> None:
+    """Route one FIFO disposal to the right bucket, keeping incomplete rows out
+    of the headline totals but visible in the detail and the provisional bucket."""
+    if row.proceeds_missing or row.cost_missing:
+        report.rows_needing_price += 1
+        if row.category in ("spot", "gift_sent", "nft"):
+            report.provisional.add(row)
+        report.incomplete_disposals.append(_incomplete_dict(row))
+        if row.cost_missing:
+            if row.buy_movement_id is not None:
+                unpriced_ids.add(row.buy_movement_id)
+            else:
+                untraced[row.symbol] += row.quantity
+    else:
+        if row.category == "spot":
+            report.spot.add(row)
+        elif row.category == "gift_sent":
+            report.gifts_sent.add(row)
+        elif row.category == "lost":
+            report.lost_eur += row.cost_basis_eur
+        elif row.category == "stolen":
+            report.stolen_eur += row.cost_basis_eur
+        elif row.category == "nft":
+            report.nfts.add(row)
+
+    if row.category in ("spot", "gift_sent", "nft"):
+        d = details.setdefault(row.fifo_key, AssetDetail(row.fifo_key, row.symbol))
+        d.rows.append(row)
+
+
+def _add_removal_warnings(
+    report: TaxReport,
+    fifo: FifoResult,
+    wallet_id: int | None = None,
+    year: int | None = None,
+    until: datetime | None = None,
+) -> None:
+    removed = [
+        r for r in fifo.removed
+        if (wallet_id is None or r.wallet_id == wallet_id)
+        and (year is None or r.when.year == year)
+        and (until is None or r.when <= until)
+    ]
+    if not removed:
+        return
+    report.removed_withdrawals = [
+        {
+            "activo": r.symbol,
+            "fifo_key": r.fifo_key,
+            "cantidad": float(r.quantity),
+            "cantidad_sin_lote": float(r.uncovered_quantity),
+            "fecha": r.when.date().isoformat(),
+            "coste_base_eur": _eur(r.cost_basis_eur),
+            "origen": r.source,
+            "movimiento_id": r.movement_id,
+            "wallet_id": r.wallet_id,
+        }
+        for r in removed
+    ]
+    total_cost = sum((r.cost_basis_eur for r in removed), ZERO)
+    report.warnings.append(
+        f"{len(removed)} salidas no fiscales (retiradas/salidas DeFi) consumieron "
+        f"{_eur(total_cost)} EUR de coste base. Si alguna era una venta o un regalo, "
+        "reclasifícala para que tribute."
+    )
+    unmatched = [r for r in removed if r.uncovered_quantity > 0]
+    if unmatched:
+        total_uncovered = sum((r.uncovered_quantity for r in unmatched), ZERO)
+        report.warnings.append(
+            f"{len(unmatched)} salidas no tenían lote de origen ({total_uncovered} "
+            "unidades): el coste base es desconocido, no 0. Revisa el histórico."
+        )
+
+
+def _add_incomplete_warnings(report: TaxReport) -> None:
+    if report.incomplete_disposals:
+        report.warnings.append(
+            f"{len(report.incomplete_disposals)} operaciones sin valorar quedan fuera "
+            "del total principal. La estimación provisional es "
+            f"{_eur(report.capital_gains_provisional)} EUR; complétalas para presentar."
+        )
+    if report.unpriced_inputs:
+        report.warnings.append(
+            f"{len(report.unpriced_inputs)} adquisiciones que alimentan estas ventas "
+            "no tienen precio EUR. Complétalas para una cifra exacta."
+        )
+    if report.untraced:
+        report.warnings.append(
+            "Algunas ventas no tienen adquisición trazable (posible actividad previa "
+            "a la residencia o falta una wallet): su coste base es desconocido, no 0."
+        )
+
+
 def build_traced_report(
     session: Session, wallet_id: int, year: int | None = None
 ) -> TaxReport:
@@ -482,26 +855,7 @@ def build_traced_report(
             continue
         if year is not None and row.sold_at.year != year:
             continue
-        if row.needs_price:
-            report.rows_needing_price += 1
-        if row.cost_missing:
-            if row.buy_movement_id is not None:
-                unpriced_ids.add(row.buy_movement_id)
-            else:
-                untraced[row.symbol] += row.quantity
-        if row.category == "spot":
-            report.spot.add(row)
-        elif row.category == "gift_sent":
-            report.gifts_sent.add(row)
-        elif row.category == "lost":
-            report.lost_eur += row.cost_basis_eur
-        elif row.category == "stolen":
-            report.stolen_eur += row.cost_basis_eur
-        elif row.category == "nft":
-            report.nfts.add(row)
-        if row.category in ("spot", "gift_sent", "nft"):
-            d = details.setdefault(row.fifo_key, AssetDetail(row.fifo_key, row.symbol))
-            d.rows.append(row)
+        _register_disposal(report, row, details, unpriced_ids, untraced)
 
     # Resolve the acquisition wallet label for each detail row.
     all_rows = [r for d in details.values() for r in d.rows]
@@ -515,16 +869,8 @@ def build_traced_report(
     report.untraced = [
         {"activo": k, "cantidad_sin_origen": float(v)} for k, v in sorted(untraced.items())
     ]
-    if report.unpriced_inputs:
-        report.warnings.append(
-            f"{len(report.unpriced_inputs)} adquisiciones que alimentan estas ventas "
-            "no tienen precio EUR. Complétalas para una cifra exacta."
-        )
-    if report.untraced:
-        report.warnings.append(
-            "Algunas ventas no tienen adquisición trazable (posible actividad previa "
-            "a la residencia o falta una wallet): coste base 0."
-        )
+    _add_removal_warnings(report, fifo, wallet_id=wallet_id, year=year)
+    _add_incomplete_warnings(report)
     return report
 
 
@@ -726,27 +1072,15 @@ def build_report(
     report.internal_transfers_matched = internal
 
     details: dict[str, AssetDetail] = {}
+    unpriced_ids: set[int] = set()
+    untraced: dict[str, Decimal] = defaultdict(lambda: ZERO)
+
     for row in fifo.disposals:
         if year is not None and row.sold_at.year != year:
             continue
         if until is not None and row.sold_at > until:
             continue
-        if row.needs_price:
-            report.rows_needing_price += 1
-        if row.category == "spot":
-            report.spot.add(row)
-        elif row.category == "gift_sent":
-            report.gifts_sent.add(row)
-        elif row.category == "lost":
-            report.lost_eur += row.cost_basis_eur
-        elif row.category == "stolen":
-            report.stolen_eur += row.cost_basis_eur
-        elif row.category == "nft":
-            report.nfts.add(row)
-        if row.category in ("spot", "gift_sent", "nft"):
-            d = details.setdefault(row.fifo_key,
-                                   AssetDetail(row.fifo_key, row.symbol))
-            d.rows.append(row)
+        _register_disposal(report, row, details, unpriced_ids, untraced)
 
     for inc in fifo.income:
         if year is not None and inc.when.year != year:
@@ -760,22 +1094,28 @@ def build_report(
             report.income_nontaxable += inc.value_eur
 
     report.details, report.hidden_dust = _drop_zero_sum(details.values())
-    if report.rows_needing_price:
-        report.warnings.append(
-            f"{report.rows_needing_price} disposiciones sin precio EUR; "
-            "valora manualmente para un informe exacto."
-        )
+    report.unpriced_inputs = _describe_movements(session, unpriced_ids)
+    report.untraced = [
+        {"activo": k, "cantidad_sin_origen": float(v)} for k, v in sorted(untraced.items())
+    ]
+    _add_removal_warnings(report, fifo, year=year, until=until)
+    _add_incomplete_warnings(report)
     return report
 
 
 def _drop_zero_sum(details) -> tuple[list, int]:
     """Hide assets whose cost AND proceeds round to 0 EUR (spam/dust received with
-    no value) to keep the report readable. Totals are unaffected (they add 0)."""
+    no value) to keep the report readable. Totals are unaffected (they add 0).
+
+    Never hide an asset with incomplete operations: the user must be able to see
+    what is still missing.
+    """
     kept, hidden = [], 0
     for d in details:
-        if round(float(d.cost_eur), 2) == 0 and round(float(d.proceeds_eur), 2) == 0:
+        incomplete = any(r.needs_price for r in d.rows)
+        if not incomplete and _money(d.cost_eur) == 0 and _money(d.proceeds_eur) == 0:
             hidden += 1
         else:
             kept.append(d)
-    kept.sort(key=lambda d: d.symbol)
+    kept.sort(key=lambda d: (d.symbol, d.fifo_key))
     return kept, hidden

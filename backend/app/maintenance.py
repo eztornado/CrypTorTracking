@@ -32,6 +32,8 @@ def repool_assets(session: Session) -> int:
             fixed += 1
     if fixed:
         session.commit()
+        from .tax.service import clear_balance_cache
+        clear_balance_cache()
     return fixed
 
 
@@ -63,6 +65,8 @@ def dedup_wrapped_legs(session: Session) -> int:
             deleted += 1
     if deleted:
         session.commit()
+        from .tax.service import clear_balance_cache
+        clear_balance_cache()
     return deleted
 
 

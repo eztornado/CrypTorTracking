@@ -32,5 +32,7 @@ async def import_binance(
         "transactions": result.transactions,
         "movements": result.movements,
         "needs_price": result.needs_price,
+        "skipped_existing": result.skipped_existing,
+        "adopted_legacy": result.adopted_legacy,
         "warnings": result.warnings,
     }

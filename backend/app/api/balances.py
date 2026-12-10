@@ -1,4 +1,4 @@
-"""Portfolio balances calculated per year (FIFO open lots)."""
+"""Portfolio balances calculated per year (ledger quantity + FIFO cost basis)."""
 from __future__ import annotations
 
 from typing import Optional
@@ -14,11 +14,5 @@ router = APIRouter(prefix="/api/balances", tags=["balances"])
 
 @router.get("")
 def balances(year: Optional[int] = None, session: Session = Depends(get_session)) -> dict:
-    holdings = build_balances(session, year)
-    total_cost = sum(h["coste_base_eur"] for h in holdings)
-    return {
-        "year": year,
-        "holdings": holdings,
-        "total_coste_base_eur": round(total_cost, 2),
-        "num_activos": len(holdings),
-    }
+    data = build_balances(session, year)
+    return {"year": year, **data}

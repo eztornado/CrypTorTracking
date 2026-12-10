@@ -114,6 +114,8 @@ def set_movement_valuation(
     mv.needs_price = False
     session.add(mv)
     session.commit()
+    from ..tax.service import clear_balance_cache
+    clear_balance_cache()
     session.refresh(mv)
     a = session.get(Asset, mv.asset_id)
     return MovementOut(
