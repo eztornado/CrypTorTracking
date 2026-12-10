@@ -6,7 +6,11 @@ from decimal import Decimal
 from sqlmodel import Session, select
 
 from app.models import Direction, Movement, TxType
-from app.tax.service import build_balances, clear_balance_cache
+from app.tax.service import (
+    _balance_fingerprint,
+    build_balances,
+    clear_balance_cache,
+)
 
 from .helpers import add_tx, add_wallet, dt
 
@@ -27,6 +31,21 @@ def test_balance_cache_invalidates_when_values_change(session: Session) -> None:
 
     second = build_balances(session, 2024)
     assert second["holdings"][0]["coste_base_eur"] == 20000.0
+
+
+def test_balance_fingerprint_changes_when_value_changes(session: Session) -> None:
+    w = add_wallet(session, "W")
+    add_tx(session, dt(2024, 1, 1), TxType.DEPOSIT,
+           [("BTC", Direction.IN, "1", "10000")], w)
+    before = _balance_fingerprint(session)
+
+    mv = session.exec(select(Movement)).first()
+    mv.value_eur = Decimal("20000")
+    session.add(mv)
+    session.commit()
+
+    # No cache clear here: the fingerprint itself must detect the change.
+    assert _balance_fingerprint(session) != before
 
 
 def test_negative_balance_is_reported_not_silently_dropped(session: Session) -> None:

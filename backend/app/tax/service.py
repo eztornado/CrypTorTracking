@@ -12,7 +12,7 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from time import monotonic
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, text
 from sqlmodel import Session, select
 
 from ..models import Asset, Direction, Movement, Transaction, TxType, Wallet
@@ -464,8 +464,18 @@ def match_internal_roundtrips(events: list[LedgerEvent]) -> int:
 
 _BALANCE_CACHE: dict[tuple, dict] = {}
 _BALANCE_CACHE_MAX = 16
-_FP_MEMO: dict[object, tuple[tuple, float]] = {}
+_FP_MEMO: dict[object, tuple[tuple, float, int]] = {}
 _FP_TTL_S = 2.0
+
+
+def _sqlite_data_version(session: Session) -> int:
+    """Cheap signal that another connection committed to the SQLite file."""
+    try:
+        value = session.exec(text("PRAGMA data_version")).scalar()
+        return int(value or 0)
+    except Exception:
+        # Non-SQLite backends: fall back to the TTL-only behaviour.
+        return 0
 
 
 def clear_balance_cache() -> None:
@@ -513,14 +523,25 @@ def _balance_fingerprint(session: Session) -> tuple:
 
 
 def _cached_balance_fingerprint(session: Session) -> tuple:
-    """Avoid three full-table aggregates on every read (2 s TTL)."""
+    """Avoid three full-table aggregates on every read.
+
+    Reuses the last fingerprint for at most ``_FP_TTL_S`` seconds, but forces a
+    recompute as soon as another SQLite connection commits (``PRAGMA
+    data_version`` changes). App-level writes also call ``clear_balance_cache``
+    so a same-connection write is never served stale.
+    """
     bind = session.get_bind()
     now = monotonic()
+    data_version = _sqlite_data_version(session)
     memo = _FP_MEMO.get(bind)
-    if memo is not None and now - memo[1] <= _FP_TTL_S:
+    if (
+        memo is not None
+        and now - memo[1] <= _FP_TTL_S
+        and memo[2] == data_version
+    ):
         return memo[0]
     fingerprint = _balance_fingerprint(session)
-    _FP_MEMO[bind] = (fingerprint, now)
+    _FP_MEMO[bind] = (fingerprint, now, data_version)
     return fingerprint
 
 
