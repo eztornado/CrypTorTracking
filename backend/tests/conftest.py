@@ -6,6 +6,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
 from app import models  # noqa: F401  (populate SQLModel.metadata)
+from app.tax.service import clear_balance_cache
 
 
 @pytest.fixture()
@@ -18,3 +19,4 @@ def session() -> Session:
     SQLModel.metadata.create_all(engine)
     with Session(engine) as s:
         yield s
+    clear_balance_cache()

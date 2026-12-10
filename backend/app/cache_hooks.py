@@ -15,7 +15,7 @@ from __future__ import annotations
 from sqlalchemy import event
 from sqlalchemy.orm import Session as ORMSession
 
-_HOOKS_INSTALLED = "_cryptotracking_balance_hooks"
+_HOOKS_ATTR = "_cryptotracking_balance_hooks"
 
 
 def _touches_balances(session: ORMSession) -> bool:
@@ -47,13 +47,25 @@ def _clear_balances_after_rollback(session) -> None:
 
 
 def _install_hooks() -> None:
-    """Register the listeners once, even across module reloads/aliases."""
-    if getattr(ORMSession, _HOOKS_INSTALLED, False):
-        return
-    event.listen(ORMSession, "before_flush", _mark_balances_dirty)
-    event.listen(ORMSession, "after_commit", _clear_balances_after_commit)
-    event.listen(ORMSession, "after_rollback", _clear_balances_after_rollback)
-    setattr(ORMSession, _HOOKS_INSTALLED, True)
+    """Register the listeners once, even across reloads or test teardown."""
+    hooks = getattr(ORMSession, _HOOKS_ATTR, {})
+    for name, current in (
+        ("before_flush", _mark_balances_dirty),
+        ("after_commit", _clear_balances_after_commit),
+        ("after_rollback", _clear_balances_after_rollback),
+    ):
+        stored = hooks.get(name)
+        if stored is not None and event.contains(ORMSession, name, stored):
+            continue
+        if stored is not None:
+            try:
+                event.remove(ORMSession, name, stored)
+            except Exception:
+                pass
+        if not event.contains(ORMSession, name, current):
+            event.listen(ORMSession, name, current)
+        hooks[name] = current
+    setattr(ORMSession, _HOOKS_ATTR, hooks)
 
 
 _install_hooks()

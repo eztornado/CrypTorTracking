@@ -665,6 +665,7 @@ def build_balances(session: Session, year: int | None = None) -> dict:
     }
     if len(_BALANCE_CACHE) >= _BALANCE_CACHE_MAX:
         _BALANCE_CACHE.clear()
+        _FP_MEMO.clear()
     _BALANCE_CACHE[cache_key] = data
     return data
 
