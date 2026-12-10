@@ -527,8 +527,9 @@ def _cached_balance_fingerprint(session: Session) -> tuple:
 
     Reuses the last fingerprint for at most ``_FP_TTL_S`` seconds, but forces a
     recompute as soon as another SQLite connection commits (``PRAGMA
-    data_version`` changes). App-level writes also call ``clear_balance_cache``
-    so a same-connection write is never served stale.
+    data_version`` changes). App-level writes are covered by the commit hook in
+    ``cache_hooks.py`` (plus explicit ``clear_balance_cache`` calls), so a
+    same-connection write is never served stale.
     """
     bind = session.get_bind()
     now = monotonic()
