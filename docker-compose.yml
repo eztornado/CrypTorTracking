@@ -14,7 +14,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/cryptor.db}
       STATIC_DIR: ${STATIC_DIR:-/app/frontend/dist}
       BASE_FIAT: ${BASE_FIAT:-EUR}
-      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
       BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
       ETHERSCAN_API_KEY: ${ETHERSCAN_API_KEY:-}

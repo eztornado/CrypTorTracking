@@ -3,7 +3,7 @@
 # ---- Frontend build ---------------------------------------------------------
 FROM node:22-alpine AS frontend
 
-WORKDIR /app
+WORKDIR /app/frontend
 RUN npm install --global pnpm@10.34.9
 
 # Cache dependencies independently of source changes.
@@ -32,7 +32,7 @@ COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=app:app backend/app ./app
-COPY --from=frontend --chown=app:app /app/dist /app/frontend/dist
+COPY --from=frontend --chown=app:app /app/frontend/dist /app/frontend/dist
 
 # config.py creates backend/data at import time; /app/data is the volume.
 RUN mkdir -p /app/backend/data /app/data /app/frontend/dist \
