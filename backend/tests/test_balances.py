@@ -74,7 +74,8 @@ def test_balance_cache_invalidates_from_another_connection(tmp_path) -> None:
             con.execute("UPDATE movements SET value_eur = '20000'")
             con.commit()
             row = con.execute("SELECT value_eur FROM movements").fetchone()
-            assert row == ("20000",)
+            assert row is not None
+            assert Decimal(row[0]) == Decimal("20000")
         finally:
             con.close()
 
