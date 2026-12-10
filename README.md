@@ -47,9 +47,10 @@ tus claves y tus informes permanecen en tu máquina.
 
 | Capa | Tecnología |
 |------|------------|
-| Backend | Python 3.14 · FastAPI · SQLModel · SQLite · httpx · reportlab |
+| Backend | Python 3.12+ · FastAPI · SQLModel · SQLite · httpx · reportlab |
 | Frontend | React 18 · Vite · TypeScript · TanStack Query |
 | Almacenamiento | SQLite local (`backend/data/cryptor.db`) |
+| Despliegue | Docker · Docker Compose · Coolify |
 
 El núcleo es un **modelo de datos canónico** (`Transaction → Movement`) en el que
 aterrizan todos los orígenes de datos. Cada conector de cadena solo debe producir
@@ -97,6 +98,7 @@ fuente correspondiente.
 
 - Python 3.12+ (probado en 3.14)
 - Node.js 20+ y `pnpm`
+- Docker 24+ y Docker Compose v2 (opcional, para producción)
 
 ## Instalación y despliegue
 
@@ -124,12 +126,28 @@ El servidor de desarrollo hace proxy de `/api` al backend en el puerto 8000.
 
 ### Producción
 
+La forma recomendada es Docker: un único contenedor sirve la API y la SPA
+compilada, con SQLite en un volumen persistente.
+
 ```bash
-cd frontend && pnpm build     # genera frontend/dist (estáticos)
+docker compose up -d --build   # http://localhost:8000
 ```
 
-Sirve `frontend/dist` con cualquier servidor estático y ejecuta el backend con
-`uvicorn` (sin `--reload`) detrás de un proxy inverso.
+Para desplegarlo en **Coolify** (Docker Compose o Dockerfile, volumen
+`/app/data`, HTTPS, Basic Auth y backups), sigue la guía:
+[`docs/coolify.md`](docs/coolify.md).
+
+Sin Docker, también puedes compilar el frontend y ejecutar el backend detrás de
+un proxy inverso:
+
+```bash
+cd frontend && pnpm build     # genera frontend/dist
+cd ../backend && ../.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+FastAPI sirve `frontend/dist` automáticamente si existe. En producción define
+`BASIC_AUTH_USER` y `BASIC_AUTH_PASSWORD` (recomendado) o protege la app en el
+proxy.
 
 ---
 

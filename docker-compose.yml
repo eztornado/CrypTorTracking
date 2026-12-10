@@ -1,0 +1,41 @@
+# Coolify: deploy this repository with the Docker Compose build pack.
+# Persistent data (SQLite + WAL) lives in the cryptor-data volume at /app/data.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:${PORT:-8000}"
+    environment:
+      PORT: ${PORT:-8000}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/cryptor.db}
+      STATIC_DIR: ${STATIC_DIR:-/app/frontend/dist}
+      BASE_FIAT: ${BASE_FIAT:-EUR}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:-}
+      ETHERSCAN_API_KEY: ${ETHERSCAN_API_KEY:-}
+      ANKR_API_KEY: ${ANKR_API_KEY:-}
+      HELIUS_API_KEY: ${HELIUS_API_KEY:-}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+      HYPEREVM_EXPLORER_BASE: ${HYPEREVM_EXPLORER_BASE:-}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}
+      SUI_RPC_URL: ${SUI_RPC_URL:-https://fullnode.mainnet.sui.io}
+      HEDERA_MIRROR_BASE: ${HEDERA_MIRROR_BASE:-https://mainnet-public.mirrornode.hedera.com}
+    volumes:
+      - cryptor-data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + (os.environ.get('PORT') or '8000') + '/api/health', timeout=3).read()\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cryptor-data:
