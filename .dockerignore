@@ -1,0 +1,26 @@
+.git
+.github
+.gitignore
+.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.DS_Store
+
+# Secrets and personal data
+.env
+backend/.env
+backend/data
+**/*.db
+**/*.sqlite3
+**/*.xlsx
+**/*.pdf
+
+# Frontend dependencies/build output (rebuilt inside the image)
+frontend/node_modules
+frontend/dist
+frontend/.vite
+node_modules
+
+*.log

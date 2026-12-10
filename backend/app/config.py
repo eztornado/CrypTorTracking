@@ -23,6 +23,15 @@ class Settings(BaseSettings):
     # SQLite lives in backend/data/cryptor.db by default — zero external infra.
     database_url: str = f"sqlite:///{DATA_DIR / 'cryptor.db'}"
 
+    # Production: serve the built React app from the same origin as the API.
+    # In Docker this is /app/frontend/dist; locally it defaults to frontend/dist.
+    static_dir: str = str(BASE_DIR.parent / "frontend" / "dist")
+
+    # Optional HTTP Basic Auth. Set both values to protect the whole app,
+    # including the SPA and API (except /api/health for container healthchecks).
+    basic_auth_user: str = ""
+    basic_auth_password: str = ""
+
     # Reporting / tax
     base_fiat: str = "EUR"
     fifo_method: str = "global"  # "global" (per asset) — only mode implemented for now

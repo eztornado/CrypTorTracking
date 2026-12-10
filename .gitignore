@@ -1,4 +1,5 @@
 # --- Secrets & personal data (NEVER commit) ---
+.env
 backend/.env
 backend/data/
 *.db

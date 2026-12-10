@@ -1,0 +1,49 @@
+name: docker
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate Compose file
+        run: docker compose config -q
+      - name: Build production image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          tags: cryptortracking:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container
+        run: |
+          set -e
+          docker run -d --name cryptortracking-ci \
+            -e BASIC_AUTH_USER=ci \
+            -e BASIC_AUTH_PASSWORD=ci \
+            -p 8000:8000 \
+            -v cryptortracking-ci-data:/app/data \
+            cryptortracking:ci
+          trap 'docker logs cryptortracking-ci || true; docker rm -f cryptortracking-ci || true; docker volume rm cryptortracking-ci-data || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:8000/api/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)" = "401"
+          test "$(curl -s -u ci:ci -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)" = "200"
+          test "$(curl -s -u ci:ci -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/reports/2024)" = "200"
+          docker exec cryptortracking-ci test -f /app/data/cryptor.db
